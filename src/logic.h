@@ -258,23 +258,37 @@ public:
     // copies draw the same thing as this one
     int Origin(int i) const { return st[i].orig; }
 
+    // what E would do: title|how|action, how being "" for no key, "E", or "H" and how far along in percent
     std::string Prompt(int player = 0) const {
         if (size_t(player) >= bodies.size()) return "";
         const Body& b = bodies[player];
-        if (b.aim < 0 || size_t(b.aim) >= st.size()) return b.carrying >= 0 ? "E  Put down " + Label(b.carrying) : "";
+        if (b.aim < 0 || size_t(b.aim) >= st.size()) return b.carrying >= 0 ? Label(b.carrying) + "|E|Put down" : "";
         const std::string& c = ents[b.aim].cls;
         const State& s = st[b.aim];
-        if (s.kind == Hold)
-            return s.user == Who(player) && s.held > 0
-                       ? "Hold E  " + std::to_string(int(100 * s.held / Length(b.aim))) + "%"
-                   : c == "trigger_keypad" ? "Hold E  Enter the code"
-                                           : "Hold E";
-        if (c == "item_inventory_box") return "E  Take supplies";
-        if (c == "nmrih_health_station") return "E  Heal";
-        if (s.kind == Item || Pickable(b.aim)) return "E  Pick up " + Label(b.aim);
-        if (s.kind == Door) return s.locked ? "Locked" : s.door == 0 || s.door == 3 ? "E  Open" : "E  Close";
-        if (s.kind == Wheel) return s.locked ? "Locked" : "Hold E  Turn";
-        return s.locked ? "Locked" : "E  Use";
+        if (s.kind == Hold) {
+            const int done = s.user == Who(player) ? std::clamp(int(100 * s.held / Length(b.aim)), 0, 100) : 0;
+            return "|H" + std::to_string(done) + "|" + Job(b.aim);
+        }
+        if (c == "item_inventory_box") return "Supplies|E|Take";
+        if (c == "nmrih_health_station") return "Health station|E|Heal";
+        if (s.kind == Item || Pickable(b.aim)) return Label(b.aim) + "|E|Pick up";
+        const std::string title = s.kind == Door ? "Door" : s.kind == Wheel ? "Wheel" : "";
+        if (s.locked) return title + "||Locked";
+        if (s.kind == Door) return title + "|E|" + (s.door == 0 || s.door == 3 ? "Open" : "Close");
+        if (s.kind == Wheel) return title + "|H0|Turn";
+        return title + "|E|Use";
+    }
+
+    // the tool stays home, holding E is enough
+    std::string Job(int i) const {
+        const Entity& e = ents[i];
+        if (e.cls == "trigger_keypad") return "Enter code";
+        if (e.cls != "trigger_progress_weapon") return "Use";
+        const std::string tool = Low(e.Get("valid_weapon1")) + " " + Low(e.Get("valid_weapon2"));
+        auto has = [&](const char* w) { return tool.find(w) != tool.npos; };
+        if (has("extinguisher")) return "Extinguish";
+        if (has("saw") || (has("welder") && Low(ObjectiveText()).find("cut") != std::string::npos)) return "Cut";
+        return has("welder") ? "Weld" : "Use";
     }
 
     std::string ObjectiveText() const {

@@ -1,22 +1,22 @@
+-- does to players, zombies and items what the map asks for. mod.dll calls it
+-- only what the game really hands out. the paks are full of cut guns that still spawn, leave those alone
 local items = {
-    fa_1911 = "Handgun_M1911", fa_m92fs = "Handgun_M9A1", fa_glock17 = "Handgun_Eder17", fa_mkiii = "Handgun_GruberMkVII",
-    fa_sw686 = "Handgun_SE686", fa_870 = "Shotgun_870", fa_500a = "Shotgun_590A1", fa_superx3 = "Shotgun_M1014",
-    fa_sv10 = "Shotgun_DT11", fa_1022 = "Rifle_Gruber922", fa_1022_25mag = "Rifle_Gruber922", fa_sks = "Rifle_SKS",
-    fa_sks_nobayo = "Rifle_SKS", fa_cz858 = "Rifle_AKM", fa_m16a4 = "Rifle_M16A4", fa_m16a4_carryhandle = "Rifle_M16A4",
-    fa_fnfal = "Rifle_FAL", fa_mp5a3 = "SMG_MP5", fa_mac10 = "SMG_UMP", fa_sako85 = "Rifle_Hunter85",
-    fa_sako85_ironsights = "Rifle_Hunter85", fa_jae700 = "Rifle_BauerPrecision", fa_winchester1892 = "Rifle_Winchester_1873",
-    bow_deerhunter = "Rifle_LeeEnfield",
+    fa_1911 = "Handgun_M1911", fa_m92fs = "Handgun_M9A1", fa_glock17 = "Handgun_M9A1", fa_mkiii = "Handgun_GruberMkVII",
+    fa_sw686 = "Handgun_Model13", fa_870 = "Shotgun_590A1", fa_500a = "Shotgun_590A1", fa_superx3 = "Shotgun_RX12",
+    fa_sv10 = "Shotgun_DT11", fa_1022 = "Rifle_Gruber922", fa_1022_25mag = "Rifle_Gruber922", fa_sks = "Rifle_M14",
+    fa_sks_nobayo = "Rifle_M14", fa_cz858 = "Rifle_M14", fa_m16a4 = "Rifle_MC15", fa_m16a4_carryhandle = "Rifle_MC15",
+    fa_fnfal = "Rifle_M14", fa_mp5a3 = "SMG_MP5", fa_mac10 = "SMG_PD45", fa_sako85 = "Rifle_Hunter85",
+    fa_sako85_ironsights = "Rifle_Hunter85", fa_jae700 = "Rifle_Hunter85", fa_winchester1892 = "Rifle_Winchester_1873",
+    bow_deerhunter = "Rifle_Hunter85",
     me_bat_metal = "Melee_BaseballBat", me_crowbar = "Melee_Crowbar", me_hatchet = "Melee_HatchetWoodsman",
     me_axe_fire = "Melee_FireAxe", me_machete = "Melee_Machete", me_sledge = "Melee_Sledge", me_shovel = "Melee_Shovel",
     me_pickaxe = "Melee_Mallet", me_wrench = "Melee_WrenchLarge", me_pipe_lead = "Melee_Pipe",
-    me_kitknife = "Melee_KitchenKnife", me_cleaver = "Melee_Cleaver", me_etool = "Melee_ETool", me_fubar = "Melee_ClawHammer",
-    me_chainsaw = "PowerTool_Chainsaw", me_abrasivesaw = "PowerTool_Chainsaw",
+    me_kitknife = "Melee_KnifeSmall", me_cleaver = "Melee_Cleaver", me_etool = "Melee_Shovel", me_fubar = "Melee_ClawHammer",
+    me_chainsaw = "Melee_TreeTrimmer", me_abrasivesaw = "Melee_FireAxe",
     item_bandages = "Med_Bandages", item_first_aid = "Med_Medkit", item_pills = "Med_Pills",
-    item_gene_therapy = "Med_GeneTherapy", item_maglite = "Gear_Maglite", item_glowstick = "Gear_Glowstick",
-    tool_welder = "Melee_Welder", tool_barricade = "Melee_ClawHammer", tool_extinguisher = "Melee_Extinguisher",
-    tool_flare_gun = "Handgun_Flaregun",
-    exp_molotov = "Throwable_Molotov", exp_grenade = "Grenade_M67", exp_tnt = "Throwable_Dynamite",
-    ammobox_fuel = "AmmoBox_Gasoline", ammobox_arrow = "AmmoBox_308", ammobox_board = "LargePlank",
+    item_gene_therapy = "Med_GeneTherapy", item_maglite = "Gear_Battery", tool_barricade = "Melee_ClawHammer",
+    exp_molotov = "Throwable_Molotov", exp_grenade = "Grenade_M67", exp_tnt = "Throwable_Pipebomb",
+    ammobox_arrow = "AmmoBox_308", ammobox_board = "LargePlank",
 }
 local ammo = {
     ammobox_9mm = "AmmoBox_9mm", ammobox_45acp = "AmmoBox_45ACP", ammobox_357 = "AmmoBox_357",
@@ -322,9 +322,9 @@ function verbs.item(a)
     local at, x, z = Vector(v[1], v[2], v[3]), Vector(v[4], v[5], v[6]), Vector(v[7], v[8], v[9])
     local i = SpawnItem(n, at + up * 12)
     if not i then return end
-    local melee = string.sub(class, 1, 3) == "me_" and not string.find(class, "saw") or class == "tool_barricade" or class == "exp_tnt"
+    local melee = string.sub(class, 1, 3) == "me_" or class == "tool_barricade" or class == "exp_tnt"
     local l = { item = i, at = at, nailed = a[10] == "1", melee = melee,
-        weapon = melee or string.find(class, "^[fmb][aeo]w?_") ~= nil or class == "tool_welder" or class == "tool_flare_gun",
+        weapon = melee or string.find(class, "^[fmb][aeo]w?_") ~= nil,
         long = if melee and class ~= "exp_tnt" then z else x, thin = z:Cross(x) }
     table.insert(laid, l)
     l.shape = shape(i, n)

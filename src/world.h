@@ -56,7 +56,7 @@ inline F3 Turn(const std::array<F3, 3>& m, F3 v) { return m[0] * v.x + m[1] * v.
 enum class Look { Opaque, Mask, Blend };
 
 struct Material {
-    int texture = -1, page = -1;
+    int texture = -1, page = -1, shine = -1;  // shine: a texture lit already, over the base one
     Look look = Look::Opaque;
     bool twoSided = false;
     float tint[3] = {1, 1, 1}, alpha = 1, glow[3] = {0, 0, 0};
@@ -577,6 +577,8 @@ private:
         Drop(count_);
         Drop(modelCache_);
         Drop(vmtCache_);
+        Drop(shines_);
+        Drop(litIds_);
         Drop(faces_);
         Drop(verts_);
         Drop(edges_);
@@ -1105,9 +1107,117 @@ private:
         return -1;
     }
 
+    // one byte a pixel, small
+    struct Shine {
+        Pixels base, mask;
+        bool alpha = true;
+        int w = 0, h = 0;
+        std::vector<uint8_t> grid;
+    };
+
+    const Shine* ShineOf(const Vmt& v) {
+        const auto [it, fresh] = shines_.try_emplace(v.base + "|" + v.selfMask);
+        if (!fresh) return it->second ? &*it->second : nullptr;
+        const int t = TextureId(v.base), k = v.selfMask.empty() ? t : TextureId(v.selfMask);
+        if (t < 0 || k < 0) return nullptr;
+        Shine s;
+        s.base = Decode(S.textures[t], 0);
+        s.alpha = v.selfMask.empty();
+        s.mask = s.alpha ? s.base : Decode(S.textures[k], 0);
+        s.w = std::min(64, s.mask.w);
+        s.h = std::min(64, s.mask.h);
+        s.grid.resize(size_t(s.w) * s.h);
+        for (int y = 0; y < s.mask.h; ++y)
+            for (int x = 0; x < s.mask.w; ++x) {
+                const uint32_t p = s.mask.px[size_t(y) * s.mask.w + x];
+                uint8_t& g = s.grid[size_t(y) * s.h / s.mask.h * s.w + size_t(x) * s.w / s.mask.w];
+                g = std::max(g, uint8_t(s.alpha ? p >> 24 : std::max({p & 255, p >> 8 & 255, p >> 16 & 255})));
+            }
+        return &*(it->second = std::move(s));
+    }
+
+    // a few bulbs on a dark wall get less, or the wall turns to mush
+    float ShineTop(const Vmt& v) {
+        const Shine* s = ShineOf(v);
+        if (!s) return 0;
+        const auto on = std::count_if(s->grid.begin(), s->grid.end(), [](uint8_t g) { return g > 12; });
+        return !on ? 0 : size_t(on) * 5 < s->grid.size() ? 0.5f : 2;
+    }
+
+    static bool Shines(const Shine& s, F2 a, F2 b, F2 c) {
+        const float lo[2] = {std::min({a.u, b.u, c.u}), std::min({a.v, b.v, c.v})},
+                    hi[2] = {std::max({a.u, b.u, c.u}), std::max({a.v, b.v, c.v})};
+        const int n[2] = {s.w, s.h};
+        int from[2], to[2];
+        for (int k = 0; k < 2; ++k) {
+            if (!std::isfinite(lo[k] + hi[k]) || std::abs(lo[k]) > 1e4f) return true;
+            from[k] = int(std::floor(lo[k] * n[k]));
+            to[k] = std::min(from[k] + n[k] - 1, int(std::floor(hi[k] * n[k])));
+        }
+        for (int y = from[1]; y <= to[1]; ++y)
+            for (int x = from[0]; x <= to[0]; ++x)
+                if (s.grid[size_t((y % s.h + s.h) % s.h) * s.w + (x % s.w + s.w) % s.w] > 12) return true;
+        return false;
+    }
+
+    // top: what to multiply it by
+    int LitTexture(const Vmt& v, const Shine& s, F3 light, float& top) {
+        const F3 own{v.selfTint[0], v.selfTint[1], v.selfTint[2]};
+        top = std::max({light.x, light.y, light.z, own.x, own.y, own.z, 0.01f});
+        char key[96];
+        snprintf(key, sizeof key, "|%.4f %.4f %.4f|%.3f %.3f %.3f", light.x, light.y, light.z, own.x, own.y, own.z);
+        const auto [it, fresh] = litIds_.try_emplace(v.base + "|" + v.selfMask + key, -1);
+        if (!fresh) return it->second;
+        const auto& lin = ToLinear();
+        int w = s.base.w, h = s.base.h;
+        std::vector<F3> px(size_t(w) * h);
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) {
+                const uint32_t c = s.base.px[size_t(y) * w + x],
+                               m = s.mask.px[size_t(y) * s.mask.h / h * s.mask.w + size_t(x) * s.mask.w / w];
+                auto one = [&](int k, float l, float o) {
+                    const float q = (s.alpha ? m >> 24 : m >> (8 * k) & 255) / 255.f;
+                    return lin[c >> (8 * k) & 255] * (l * (1 - q) + o * q) / top;
+                };
+                px[size_t(y) * w + x] = {one(0, light.x, own.x), one(1, light.y, own.y), one(2, light.z, own.z)};
+            }
+        Texture t;
+        t.w = w;
+        t.h = h;
+        t.format = DXT1;
+        for (;;) {
+            Bytes out(MipSize(DXT1, w, h));
+            for (int y = 0; y < h; y += 4)
+                for (int x = 0; x < w; x += 4) {
+                    uint32_t b[16];
+                    for (int k = 0; k < 16; ++k) {
+                        const F3& c = px[size_t(std::min(y + k / 4, h - 1)) * w + std::min(x + k % 4, w - 1)];
+                        b[k] = ToSrgb(c.x) | ToSrgb(c.y) << 8 | ToSrgb(c.z) << 16;
+                    }
+                    EncodeBlock(b, &out[(size_t(y / 4) * ((w + 3) / 4) + x / 4) * 8]);
+                }
+            t.mips.push_back(std::move(out));
+            if (w < 8 || h < 8) break;
+            std::vector<F3> half(size_t(w / 2) * (h / 2));
+            for (int y = 0; y < h / 2; ++y)
+                for (int x = 0; x < w / 2; ++x)
+                    half[size_t(y) * (w / 2) + x] = (px[size_t(2 * y) * w + 2 * x] + px[size_t(2 * y) * w + 2 * x + 1] +
+                                                     px[size_t(2 * y + 1) * w + 2 * x] +
+                                                     px[size_t(2 * y + 1) * w + 2 * x + 1]) *
+                                                    0.25f;
+            px = std::move(half);
+            w /= 2;
+            h /= 2;
+        }
+        if (t.w % 4 || t.h % 4) return -1;
+        S.textures.push_back(std::move(t));
+        return it->second = int(S.textures.size()) - 1;
+    }
+
     int MaterialId(const Material& m) {
         std::string k(reinterpret_cast<const char*>(&m.texture), 8);
         k += char(int(m.look) * 2 + m.twoSided);
+        k.append(reinterpret_cast<const char*>(&m.shine), 4);
         for (float f : {m.tint[0], m.tint[1], m.tint[2], m.alpha, m.glow[0], m.glow[1], m.glow[2]})
             k.append(reinterpret_cast<const char*>(&f), 4);
         const auto [it, fresh] = matIds_.try_emplace(k, int(S.materials.size()));
@@ -1226,7 +1336,7 @@ private:
             };
             Material mat = FromVmt(vmt);
             if (lit) mat.page = 0;
-            const float self = vmt.glow ? 1.f : lit ? 1.f : 0.25f;
+            const float self = vmt.glow || vmt.self ? 1.f : lit ? 1.f : 0.25f;
             for (int i = 0; i < 3; ++i) mat.glow[i] = lit ? 1 : self * mat.tint[i];
             ++S.faces;
             std::vector<F3> pts;
@@ -1555,6 +1665,27 @@ private:
         return LightAt(l >= 0 && l < int(leafs_.size()) && !(leafs_[l].contents & 1) ? c : org + F3{0, 0, 8});
     }
 
+    template <class Sub>
+    void Place(Part& P, const Sub& s, const std::vector<int>& tris, const Material& mat, const std::array<F3, 3>& ax,
+               F3 org, float size) {
+        Batch& bt = BatchFor(P, MaterialId(mat));
+        std::vector<int> at(s.v.size(), -1);
+        for (int i : tris) {
+            if (at[i] >= 0) continue;
+            at[i] = int(bt.pos.size());
+            const auto& w = s.v[i];
+            const F3 p = org + Turn(ax, w.pos * size), n = Turn(ax, w.normal);
+            bt.pos.push_back(S.P(p));
+            bt.normal.push_back({n.x, -n.y, n.z});
+            bt.uv.push_back({w.uv.u, w.uv.v});
+            bt.uv2.push_back({0, 0});
+            Grow(P, p);
+        }
+        for (size_t i = 0; i + 2 < tris.size(); i += 3)
+            Tri(bt.pos, bt.tris, at[tris[i]], at[tris[i + 1]], at[tris[i + 2]],
+                Turn(ax, s.v[tris[i]].normal + s.v[tris[i + 1]].normal + s.v[tris[i + 2]].normal));
+    }
+
     void AddModel(const Model& m, int skin, Part& P, const std::array<F3, 3>& ax, F3 org, float size, F3 light,
                   bool solid, bool box) {
         // similar brightness shares a material, which keeps the number of draws down
@@ -1569,22 +1700,26 @@ private:
             const Vmt& v = GetVmt(m.materials[slot]);
             if (v.hidden) continue;
             Material mat = FromVmt(v);
-            mat.glow[0] = v.glow ? 1 : lc.x * mat.tint[0];
-            mat.glow[1] = v.glow ? 1 : lc.y * mat.tint[1];
-            mat.glow[2] = v.glow ? 1 : lc.z * mat.tint[2];
-            Batch& bt = BatchFor(P, MaterialId(mat));
-            const int first = int(bt.pos.size());
-            for (auto& w : s.v) {
-                const F3 p = org + Turn(ax, w.pos * size), n = Turn(ax, w.normal);
-                bt.pos.push_back(S.P(p));
-                bt.normal.push_back({n.x, -n.y, n.z});
-                bt.uv.push_back({w.uv.u, w.uv.v});
-                bt.uv2.push_back({0, 0});
-                Grow(P, p);
+            const float by[3] = {lc.x, lc.y, lc.z};
+            for (int k = 0; k < 3; ++k) mat.glow[k] = (v.glow ? 1 : by[k]) * mat.tint[k];
+            auto uv = [&](size_t i) { return F2{s.v[s.tris[i]].uv.u, s.v[s.tris[i]].uv.v}; };
+            // only the triangles that shine need a texture of their own
+            const Shine* own = v.self && !(v.mask && v.selfMask.empty()) ? ShineOf(v) : nullptr;
+            std::vector<int> plain, shiny;
+            for (size_t i = 0; i + 2 < s.tris.size(); i += 3) {
+                auto& to = own && Shines(*own, uv(i), uv(i + 1), uv(i + 2)) ? shiny : plain;
+                to.insert(to.end(), &s.tris[i], &s.tris[i] + 3);
             }
-            for (size_t i = 0; i + 2 < s.tris.size(); i += 3)
-                Tri(bt.pos, bt.tris, first + s.tris[i], first + s.tris[i + 1], first + s.tris[i + 2],
-                    Turn(ax, s.v[s.tris[i]].normal + s.v[s.tris[i + 1]].normal + s.v[s.tris[i + 2]].normal));
+            if (!shiny.empty()) {
+                Material lit = mat;
+                float top = 1;
+                if (const int t = LitTexture(v, *own, lc, top); t >= 0) {
+                    lit.shine = t;
+                    for (int k = 0; k < 3; ++k) lit.glow[k] = top * mat.tint[k];
+                }
+                Place(P, s, shiny, lit, ax, org, size);
+            }
+            if (!plain.empty()) Place(P, s, plain, mat, ax, org, size);
         }
         if (!solid) return;
         auto at = [&](F3 p) { return org + Turn(ax, p * size); };
@@ -1745,7 +1880,7 @@ private:
                 const F3 l = Rgbe(View(light_), size_t(f.light) + size_t(k) * 4);
                 top = std::max({top, l.x, l.y, l.z});
             }
-            if (vmts_[tex_[f.texinfo].data].glow) top = 2;
+            if (const Vmt& v = vmts_[tex_[f.texinfo].data]; v.glow || v.self) top = std::max(top, v.glow ? 2 : ShineTop(v));
             b.group = 0;
             while (b.group < 4 && top * 0.6f <= kRange[b.group + 1]) ++b.group;
         }
@@ -1834,7 +1969,7 @@ private:
             if (baked_[i].disp >= 0 && !v.base2.empty()) jobs[i].b = get(v.base2);
         }
         const auto& lin = ToLinear();
-        auto sample = [&](const Pixels* p, float u, float v) -> F3 {
+        auto sample = [&](const Pixels* p, float u, float v, float* alpha = nullptr) -> F3 {
             if (!p) return {0.1f, 0.1f, 0.1f};
             u = u * p->w - 0.5f;
             v = v * p->h - 0.5f;
@@ -1852,6 +1987,7 @@ private:
                                    p->px[size_t(y1) * p->w + x0], p->px[size_t(y1) * p->w + x1]};
             const float w[4] = {(1 - a) * (1 - b), a * (1 - b), (1 - a) * b, a * b};
             for (int i = 0; i < 4; ++i) r = r + F3{lin[c[i] & 255], lin[c[i] >> 8 & 255], lin[c[i] >> 16 & 255]} * w[i];
+            if (alpha) *alpha = ((c[0] >> 24) * w[0] + (c[1] >> 24) * w[1] + (c[2] >> 24) * w[2] + (c[3] >> 24) * w[3]) / 255;
             return r;
         };
         const View lv(light_);
@@ -1874,9 +2010,10 @@ private:
                     F3 l = (L2(s0, t0) * (1 - fs2) + L2(s1, t0) * fs2) * (1 - ft) +
                            (L2(s0, t1) * (1 - fs2) + L2(s1, t1) * fs2) * ft;
                     F3 a;
+                    float own = 0;
                     if (b.disp < 0)
                         a = sample(jobs[i].a, b.solve[0][0] * s + b.solve[0][1] * t + b.solve[0][2],
-                                   b.solve[1][0] * s + b.solve[1][1] * t + b.solve[1][2]);
+                                   b.solve[1][0] * s + b.solve[1][1] * t + b.solve[1][2], &own);
                     else {
                         const float p = b.W ? cs / b.W : 0, q = b.H ? ct / b.H : 0;
                         const F2 ul{b.corner[0].u + (b.corner[1].u - b.corner[0].u) * q,
@@ -1884,7 +2021,7 @@ private:
                             ur{b.corner[3].u + (b.corner[2].u - b.corner[3].u) * q,
                                b.corner[3].v + (b.corner[2].v - b.corner[3].v) * q};
                         const float u = ul.u + (ur.u - ul.u) * p, v = ul.v + (ur.v - ul.v) * p;
-                        a = sample(jobs[i].a, u, v);
+                        a = sample(jobs[i].a, u, v, &own);
                         if (jobs[i].b) {
                             const Disp& d = disps_[b.disp];
                             const int N = 1 << d.power;
@@ -1901,6 +2038,7 @@ private:
                         }
                     }
                     if (vm.glow) l = {std::max(l.x, 1.f), std::max(l.y, 1.f), std::max(l.z, 1.f)};
+                    if (vm.self) l = l * (1 - own) + F3{vm.selfTint[0], vm.selfTint[1], vm.selfTint[2]} * own;
                     out[size_t(y) * b.w + x] =
                         F3{a.x * l.x * vm.tint[0], a.y * l.y * vm.tint[1], a.z * l.z * vm.tint[2]} *
                         (1 / kRange[b.group]);
@@ -2009,6 +2147,8 @@ private:
     std::map<std::array<int, 3>, int> cells_;
     std::unordered_map<std::string, std::optional<Model>> modelCache_;
     std::unordered_map<std::string, Vmt> vmtCache_;
+    std::unordered_map<std::string, std::optional<Shine>> shines_;
+    std::unordered_map<std::string, int> litIds_;
     std::vector<Baked> baked_;
     std::vector<float> luxels_;
     std::vector<int> count_;

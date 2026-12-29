@@ -417,7 +417,8 @@ static void ApplyMaterial(void* comp, int section, int id) {
     void* own = texture(w.textures, w.scene->textures, m.texture);
     SetTexture(mid, "BaseColorTexture", own);
     void* page = texture(w.pages, w.scene->pages, m.page);
-    SetTexture(mid, "EmissiveTexture", page ? page : own);
+    void* shine = texture(w.textures, w.scene->textures, m.shine);
+    SetTexture(mid, "EmissiveTexture", page ? page : shine ? shine : own);
     SetNumber(mid, "EmissiveTexture_TexCoord", page ? 1.f : 0.f);
     SetNumber(mid, "MetallicFactor", 0);
     SetNumber(mid, "RoughnessFactor", 0.95f);
@@ -1660,7 +1661,61 @@ static void Draw(Gdiplus::Graphics& g, int width) {
         g.FillEllipse(&mark, x + 14, 879.f, 18.f, 11.f);
         text(g_line, L"Consolas", x + 36, 872, 500, 21, Color(255, 255, 255, 255), StringAlignmentNear);
     }
-    text(g_prompt, L"Consolas", width / 2.f - 400, 640, 800, 24, Color(255, 255, 255, 255), StringAlignmentCenter);
+    // drawn like the game's own, which only knows its own things
+    const size_t one = g_prompt.find(L'|'), two = one == g_prompt.npos ? one : g_prompt.find(L'|', one + 1);
+    if (two == g_prompt.npos) return;
+    auto caps = [](std::wstring s) {
+        if (!s.empty()) CharUpperBuffW(s.data(), DWORD(s.size()));
+        return s;
+    };
+    const std::wstring title = caps(g_prompt.substr(0, one)), how = g_prompt.substr(one + 1, two - one - 1),
+                       action = caps(g_prompt.substr(two + 1));
+    const float left = width / 2.f + 24;
+    float y = 582;
+    const Color white(255, 255, 255, 255);
+    if (!title.empty()) {
+        text(title, L"Consolas", left - 3, y, 500, 20, white, StringAlignmentNear);
+        Pen line(Color(150, 130, 130, 130), 1);
+        const PointF bend[] = {{left - 26, y + 48}, {left - 3, y + 25}, {left + 100, y + 25}};
+        g.DrawLines(&line, bend, 3);
+        y += 38;
+    }
+    if (!how.empty()) {
+        const float size = 23;
+        SolidBrush cap(white), ink(Color(255, 10, 10, 10)), worn(Color(150, 120, 120, 120));
+        g.FillRectangle(&cap, left, y, size, size);
+        for (unsigned k = 0, r = 7; k < 26; ++k) {
+            r = r * 1103515245u + 12345u;
+            const float a = float(r >> 16 & 1023) / 1023 * (size - 2), in = float(r >> 26 & 3) / 2;
+            const bool low = k & 1, side = k & 2;
+            const float b = low ? size - 1.5f - in : in;
+            g.FillRectangle(&worn, left + (side ? b : a), y + (side ? a : b), 1.5f, 1.5f);
+        }
+        FontFamily f(L"Consolas");
+        StringFormat mid;
+        mid.SetAlignment(StringAlignmentCenter);
+        mid.SetLineAlignment(StringAlignmentCenter);
+        GraphicsPath letter;
+        letter.AddString(L"E", 1, &f, FontStyleBold, 16, RectF(left, y + 1, size, size), &mid);
+        g.FillPath(&ink, &letter);
+        if (how[0] == L'H') {
+            const PointF arrow[] = {{left + size / 2 - 5, y - 11}, {left + size / 2 + 5, y - 11}, {left + size / 2, y - 6}};
+            g.FillPolygon(&cap, arrow, 3);
+            const float x0 = left - 3.5f, y0 = y - 3.5f, w = size + 7;
+            Pen rest(Color(140, 120, 120, 120), 2), done(white, 2.5f);
+            g.DrawRectangle(&rest, x0, y0, w, w);
+            // clockwise from the top middle
+            const PointF at[] = {{x0 + w / 2, y0}, {x0 + w, y0}, {x0 + w, y0 + w}, {x0, y0 + w}, {x0, y0}, {x0 + w / 2, y0}};
+            float to = std::clamp(float(_wtoi(how.c_str() + 1)) / 100, 0.f, 1.f) * 4 * w;
+            for (int k = 0; k < 5 && to > 0; ++k) {
+                const float dx = at[k + 1].X - at[k].X, dy = at[k + 1].Y - at[k].Y, n = std::abs(dx) + std::abs(dy),
+                            p = std::min(1.f, to / n);
+                g.DrawLine(&done, at[k].X, at[k].Y, at[k].X + dx * p, at[k].Y + dy * p);
+                to -= n;
+            }
+        }
+    }
+    text(action, L"Consolas", how.empty() ? left - 3 : left + 33, y + 2, 500, 18, white, StringAlignmentNear);
 }
 
 static DWORD WINAPI Hud(void*) {

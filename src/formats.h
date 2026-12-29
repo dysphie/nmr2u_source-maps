@@ -744,6 +744,9 @@ struct Vmt {
     float tint[3] = {1, 1, 1};
     float alpha = 1;
     bool mask = false, blend = false, glow = false, twoSided = false, water = false, hidden = false;
+    bool self = false;  // by the texture's alpha, or selfMask
+    std::string selfMask;
+    float selfTint[3] = {1, 1, 1};
 };
 
 inline Vmt LoadVmt(const Files& fs, const std::string& name) {
@@ -779,7 +782,15 @@ inline Vmt LoadVmt(const Files& fs, const std::string& name) {
     m.base2 = tex("$basetexture2");
     m.mask = on("$alphatest");
     m.blend = !m.mask && (on("$translucent") || on("$additive"));
-    m.glow = on("$selfillum") || m.shader.starts_with("unlit");
+    m.glow = m.shader.starts_with("unlit");
+    m.self = !m.glow && on("$selfillum");
+    if (m.self) {
+        m.selfMask = tex("$selfillummask");
+        float v[3];
+        const std::string c = get("$selfillumtint");
+        if (Numbers(c, v, 3))
+            for (int i = 0; i < 3; ++i) m.selfTint[i] = std::clamp(c[0] == '{' ? v[i] / 255 : v[i], 0.f, 4.f);
+    }
     m.twoSided = on("$nocull");
     if (const std::string a = get("$alpha"); !a.empty()) {
         m.alpha = std::clamp(strtof(a.c_str(), nullptr), 0.f, 1.f);
