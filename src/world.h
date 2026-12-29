@@ -1,5 +1,5 @@
-// Turns a Source .bsp (version 19-21) and the models it uses into plain meshes with baked lighting. No engine calls.
-// Converts everything from Source space (inches, Y left) to Unreal space (centimetres, Y right).
+// a source .bsp (version 19-21) and its models, as plain meshes with baked lighting. source is inches, Y left. we want
+// centimetres, Y right
 #pragma once
 #include <array>
 #include <atomic>
@@ -44,7 +44,7 @@ struct Angles3 {
     float pitch = 0, yaw = 0, roll = 0;
 };
 
-inline std::array<F3, 3> Axes(Angles3 a) {  // columns: where Source's X, Y, Z go
+inline std::array<F3, 3> Axes(Angles3 a) {  // columns: where source's X, Y, Z go
     const float d = 0.01745329252f, sp = std::sin(a.pitch * d), cp = std::cos(a.pitch * d), sy = std::sin(a.yaw * d),
                 cy = std::cos(a.yaw * d), sr = std::sin(a.roll * d), cr = std::cos(a.roll * d);
     return {F3{cp * cy, cp * sy, -sp}, F3{sr * sp * cy - cr * sy, sr * sp * sy + cr * cy, sr * cp},
@@ -53,7 +53,6 @@ inline std::array<F3, 3> Axes(Angles3 a) {  // columns: where Source's X, Y, Z g
 
 inline F3 Turn(const std::array<F3, 3>& m, F3 v) { return m[0] * v.x + m[1] * v.y + m[2] * v.z; }
 
-// ---- result --------------------------------------------------------------------------------------
 enum class Look { Opaque, Mask, Blend };
 
 struct Material {
@@ -85,9 +84,9 @@ struct Part {
     bool sky = false;
     std::vector<Batch> batches;
     Solid solid, clip;                      // clip: only stops players
-    std::vector<std::vector<Plane>> hulls;  // of brush models, in Source units
+    std::vector<std::vector<Plane>> hulls;  // of brush models, in source units
     F3 lo{1e9f, 1e9f, 1e9f}, hi{-1e9f, -1e9f, -1e9f};
-};  // bounds in Source units, relative to the entity
+};  // in source units, relative to the entity
 
 struct Entity {
     std::vector<std::pair<std::string, std::string>> keys;
@@ -133,7 +132,7 @@ struct Scene {
     int skyBox = -1;                                   // part that surrounds the player
     std::map<std::string, std::vector<Bytes>> sounds;  // "wood break", "glass hit", ... as .wav
     std::map<std::string, std::vector<Bytes>> files;   // the map's sounds, by the name its entities use
-    std::function<F3(F3)> lightAt;  // light that reaches a point of the map, for things that move through it
+    std::function<F3(F3)> lightAt;  // for things that move through the map
     std::vector<Part> parts;
     std::vector<Entity> entities;
     std::vector<Ladder> ladders;
@@ -145,7 +144,7 @@ struct Scene {
     Vec3 P(F3 v) const { return {v.x * scale, -v.y * scale, v.z * scale}; }
 };
 
-// Baked pages hold light divided by the range of their group. Dark faces get their own pages, which keeps their detail.
+// pages hold light divided by the range of their group. dark faces get their own pages, which keeps their detail
 constexpr float kRange[] = {2, 0.8f, 0.32f, 0.13f, 0.05f};
 
 inline const std::array<float, 256>& ToLinear() {
@@ -191,7 +190,6 @@ void Parallel(int n, F f) {
     if (bad) throw Error("the map is damaged");
 }
 
-// ---- models --------------------------------------------------------------------------------------
 struct MeshVertex {
     F3 pos, normal;
     F2 uv;
@@ -378,7 +376,7 @@ inline std::optional<Model> LoadModel(const Files& fs, const std::string& name) 
         try {
             bones = Bones(d);
         } catch (const std::exception&) {}
-        // Vertices of the most detailed level.
+        // the most detailed level
         std::vector<int> order;
         const int fix = n(v, 48), total = n(v, 16);
         const size_t fixAt = v.at<uint32_t>(52), vertAt = v.at<uint32_t>(56);
@@ -449,7 +447,7 @@ inline std::optional<Model> LoadModel(const Files& fs, const std::string& name) 
                 if (!sub.tris.empty()) m.subs.push_back(std::move(sub));
             }
         }
-        // Collision: convex pieces in Havok's predecessor format (metres, Y down).
+        // convex pieces in the format of havok's predecessor (metres, Y down)
         if (auto phy = fs.Read(name.substr(0, name.size() - 4) + ".phy")) try {
                 const View h(*phy);
                 size_t o = h.at<uint32_t>(0);
@@ -515,7 +513,6 @@ inline std::optional<Model> LoadModel(const Files& fs, const std::string& name) 
     }
 }
 
-// ---- map -----------------------------------------------------------------------------------------
 class Loader {
 public:
     Loader(Files& files, double scale, std::function<void(const char*)> progress = {})
@@ -547,7 +544,7 @@ public:
         return std::move(S);
     }
 
-    // Loads a map and keeps its lighting available for later questions.
+    // keeps its lighting around for later questions
     static Scene LoadLit(Files& files, double scale, const std::filesystem::path& path,
                          std::function<void(const char*)> progress = {}) {
         auto l = std::make_shared<Loader>(files, scale, std::move(progress));
@@ -590,8 +587,8 @@ private:
         say = {};
     }
 
-    // Version 25 (Strata Source, Momentum Mod) has wider numbers. We keep everything wide here and widen older maps as
-    // they load.
+    // version 25 (strata source, momentum mod) has wider numbers. keep everything wide and widen older maps as they
+    // load
     struct Face {
         uint32_t plane;
         uint8_t side, onNode, pad[2];
@@ -797,7 +794,7 @@ private:
             n.area = o.area;
             return n;
         });
-        // A map can hold any bits, and what is not a sane number would end up as a place in memory.
+        // a map can hold any bits, and an insane number ends up as a place in memory
         auto clean = [](float& f, float most) {
             if (!(std::abs(f) <= most)) f = 0;
         };
@@ -862,7 +859,7 @@ private:
         return skyArea_ > 0 && l >= 0 && l < int(leafs_.size()) && leafs_[l].area() == skyArea_;
     }
 
-    // The small model of the surroundings, blown up to its real size around the map.
+    // the small model of the surroundings, blown up to its real size around the map
     F3 Sky(F3 p) const { return (p - skyCam_) * skyScale_; }
 
     int SkyPart() {
@@ -873,7 +870,7 @@ private:
         return skyPart_;
     }
 
-    // How much a prop takes before it breaks: its own value or that of the family it belongs to.
+    // its own value or that of its family
     float PropHealth(const Model& m) {
         if (!propReady_) {
             propReady_ = true;
@@ -972,7 +969,7 @@ private:
                 }
     }
 
-    // The painted sky: six pictures on a box, laid out as the Source engine does.
+    // six pictures on a box, laid out as source does
     void SkyBox() {
         std::string name;
         for (auto& e : S.entities)
@@ -1150,7 +1147,7 @@ private:
         p.hi = {std::max(p.hi.x, v.x), std::max(p.hi.y, v.y), std::max(p.hi.z, v.z)};
     }
 
-    // Unreal draws the side from which cross(b-a, c-a) points away from the viewer.
+    // unreal draws the side from which cross(b-a, c-a) points away from the viewer
     void Tri(std::vector<Vec3>& pos, std::vector<int>& tris, int a, int b, int c, F3 n) const {
         const Vec3 &p = pos[a], &q = pos[b], &r = pos[c];
         const Vec3 u{q.x - p.x, q.y - p.y, q.z - p.z}, w{r.x - p.x, r.y - p.y, r.z - p.z};
@@ -1208,7 +1205,6 @@ private:
                 const F3 pn = planes_.at(f.plane).n;
                 ++S.sides[f.side ? 1 : 0][Dot(n, pn) > 0];
             }
-            // Light page area for this face.
             Baked bk{};
             bk.face = fi;
             bk.batchPart = part;
@@ -1282,8 +1278,7 @@ private:
                     mat.texture = two.texture;
                 }
             } else {
-                // Face plane coordinates back to texture coordinates, so that the baker can look up the texture for
-                // each light texel.
+                // face plane back to texture coordinates, so the baker can look up each light texel
                 const F3 a{ti.lm[0][0], ti.lm[0][1], ti.lm[0][2]}, b{ti.lm[1][0], ti.lm[1][1], ti.lm[1][2]};
                 const float det = Dot(a, Cross(b, n));
                 const F3 ia = Cross(b, n) * (1 / det), ib = Cross(n, a) * (1 / det);
@@ -1304,7 +1299,7 @@ private:
                 }
                 for (int i = 2; i < int(poly.size()); ++i) tris.push_back({0, i - 1, i});
             }
-            // Keep texture coordinates near zero: large offsets lose precision.
+            // near zero, large offsets lose precision
             const float ou = std::floor(tuv[0].u), ov = std::floor(tuv[0].v);
             const int id = MaterialId(mat);
             Batch& bt = BatchFor(P, id);
@@ -1328,7 +1323,6 @@ private:
         }
     }
 
-    // Collision of a brush model: every brush becomes its polygons.
     std::set<int> BrushesOf(int model) const {
         std::vector<int> todo{models_.at(model).head};
         std::set<int> use;
@@ -1423,7 +1417,6 @@ private:
         S.parts[k] = std::move(tmp);
     }
 
-    // ---- props
     const Model* GetModel(const std::string& n) {
         const auto [it, fresh] = modelCache_.try_emplace(n);
         if (fresh) {
@@ -1467,7 +1460,7 @@ private:
         return {0.05f, 0.05f, 0.05f};
     }
 
-    // Whether nothing solid lies between two points. `end` receives the last open leaf.
+    // end: the last open leaf
     bool Open(F3 a, F3 b, int* end = nullptr) const {
         struct Seg {
             int node;
@@ -1502,7 +1495,7 @@ private:
         return true;
     }
 
-    // CS:GO's compiler puts a shadow offset after the direction (version 1), and so does Strata's (2).
+    // cs:go's compiler puts a shadow offset after the direction (version 1), and so does strata's (2)
     std::vector<Lamp> Lamps(int lump) const {
         if (const auto v = b_.at<uint32_t>(8 + 16 * size_t(lump) + 8); v != 1 && !(v == 2 && b_.at<int32_t>(4) == 25))
             return L<Lamp>(lump);
@@ -1515,7 +1508,7 @@ private:
         return out;
     }
 
-    // Light arriving at a prop: ambient plus the map's lamps and sun, as Source adds them when it draws props.
+    // ambient plus the map's lamps and sun, as source does for props
     F3 LightAt(F3 at) {
         if (!lampsReady_) {
             lampsReady_ = true;
@@ -1564,7 +1557,7 @@ private:
 
     void AddModel(const Model& m, int skin, Part& P, const std::array<F3, 3>& ax, F3 org, float size, F3 light,
                   bool solid, bool box) {
-        // Similar brightness shares a material, which keeps the number of draws down.
+        // similar brightness shares a material, which keeps the number of draws down
         const float lum = std::max({light.x, light.y, light.z, 0.004f}),
                     q = std::exp2(std::round(std::log2(lum) * 2) / 2);
         const F3 lc{std::round(light.x / lum * 6) / 6 * q, std::round(light.y / lum * 6) / 6 * q,
@@ -1621,7 +1614,7 @@ private:
             const int ver = b_.at<uint16_t>(h + 6);
             if (ver < 4 || ver > 11) return;
             const size_t at = b_.at<uint32_t>(h + 8);
-            // The stored length is the unpacked one, so for a packed lump take everything up to the next.
+            // the stored length is the unpacked one, so for a packed lump take everything up to the next
             const Bytes raw = Unpack(b_.sub(at, b_.at<uint32_t>(at) == 0x414d5a4c ? 17 + size_t(b_.at<uint32_t>(at + 8))
                                                                                   : size_t(b_.at<uint32_t>(h + 12))));
             const View v(raw);
@@ -1738,7 +1731,6 @@ private:
         }
     }
 
-    // ---- light: every face gets a patch in a shared page holding texture x light
     void Bake() {
         const int page = 8192, pad = 2;
         double density = 1;
@@ -1805,7 +1797,7 @@ private:
             for (int m = 0; m < 3; ++m) t.mips.emplace_back(MipSize(DXT1, t.w >> m, t.h >> m));
             S.pages.push_back(std::move(t));
         }
-        // Textures at about the resolution of the pages.
+        // at about the resolution of the pages
         std::map<std::pair<int, int>, Pixels> cache;
         auto wanted = [&](const Baked& b, int tex) {
             const Texture& t = S.textures[tex];
@@ -1939,7 +1931,7 @@ private:
                 h /= 2;
             }
         });
-        // Point the vertices at their patch, splitting batches that ended up on several pages.
+        // batches can end up on several pages, so split those
         for (size_t i = 0; i < baked_.size(); ++i) {
             const Baked& b = baked_[i];
             Batch& bt = S.parts[b.batchPart].batches[b.batch];
@@ -2033,4 +2025,4 @@ private:
     Bytes amb_;
     std::vector<std::array<uint32_t, 2>> ambIx_;
 };
-}  // namespace src
+}

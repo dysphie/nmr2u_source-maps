@@ -10,12 +10,11 @@ struct Player {
     float reach = 100, damage = 25;
     int kind = 2;  // damage bits: 2 bullet, 4 slash, 128 club
     bool alive = true;
-    unsigned keys = 0;  // Key bits, for game_ui
+    unsigned keys = 0;  // key bits, for game_ui
 };
 
 enum Key { kForward = 1, kBack = 2, kLeft = 4, kRight = 8, kAttack = 16, kAttack2 = 32, kJump = 64 };
 
-// what the map wants from whoever runs it
 struct Act {
     enum What {
         Teleport,  // who, at, a = yaw, b = 1 keeps view and speed
@@ -203,7 +202,7 @@ public:
         for (size_t i = 0; i < st.size(); ++i)
             if (const auto k = st[i].kind; st[i].alive && (k == Npc || k == Item || k == Prop))
                 loose_.push_back(int(i));
-        for (size_t i = 0; i < st.size(); ++i)  // may grow
+        for (size_t i = 0; i < st.size(); ++i)
             if (st[i].alive && st[i].kind != None) Think(int(i), dt);
         for (int k : loose_) st[k].fresh = st[k].falling;
         Settle();
@@ -223,7 +222,6 @@ public:
         Settle();
     }
 
-    // ---- what the owner draws
     Pose Where(int i, int depth = 0) const {
         if (i <= kPlayer) {
             const Body& b = bodies[std::min(size_t(Num(i)), bodies.size() - 1)];
@@ -260,7 +258,7 @@ public:
     // copies draw the same thing as this one
     int Origin(int i) const { return st[i].orig; }
 
-    std::string Prompt(int player = 0) const {  // what E would do
+    std::string Prompt(int player = 0) const {
         if (size_t(player) >= bodies.size()) return "";
         const Body& b = bodies[player];
         if (b.aim < 0 || size_t(b.aim) >= st.size()) return b.carrying >= 0 ? "E  Put down " + Label(b.carrying) : "";
@@ -296,7 +294,6 @@ public:
 
     bool Extracting() const { return extracting_; }
 
-    // something the objective highlights, or the extraction zone
     std::optional<F3> Goal() const {
         std::optional<F3> best;
         float dist = 1e9f;
@@ -350,7 +347,6 @@ public:
         Deliver({target, Low(input), param, kPlayer, -1});
     }
 
-    // the owner's zombies
     void Moved(int i, F3 feet) {
         if (st[i].kind != Npc) return;
         st[i].grip.t = feet;
@@ -378,7 +374,6 @@ public:
         }
     }
 
-    // another place for a zombie that can't get anywhere
     bool Elsewhere(F3& at) {
         std::vector<int> areas;
         for (size_t k = 0; k < st.size(); ++k)
@@ -386,7 +381,6 @@ public:
         return !areas.empty() && Spot(areas[Random(int(areas.size()))], at, 400);
     }
 
-    // things that templates and makers can make more of
     std::set<int> Copied() const {
         std::set<int> r;
         for (size_t i = 0; i < S.entities.size(); ++i)
@@ -407,7 +401,6 @@ private:
         int activator, caller;
     };
 
-    // ---- names
     int Random(int n) { return n > 1 ? int(std::uniform_int_distribution<int>(0, n - 1)(rng_)) : 0; }
 
     float Random(float a, float b) { return a + (b - a) * Random(10001) / 10000.f; }
@@ -444,7 +437,6 @@ private:
         return !g || (self >= 0 && st[self].group == g);
     }
 
-    // had its one shot
     bool Spent(int i) const {
         const Entity& e = ents[i];
         return !st[i].alive || e.cls == "trigger_once" || (st[i].kind == Button && e.Num("wait") < 0);
@@ -487,7 +479,6 @@ private:
         return -1;
     }
 
-    // ---- outputs
     static std::array<std::string, 5> Split(const std::string& v) {
         std::array<std::string, 5> a;
         const char sep = v.find('\x1b') != v.npos ? '\x1b' : ',';
@@ -565,7 +556,6 @@ private:
         ents[i].keys.push_back({k, v});
     }
 
-    // ---- life
     static bool Is(const std::string& c, std::initializer_list<const char*> l) {
         for (auto* k : l)
             if (c == k) return true;
@@ -686,7 +676,6 @@ private:
         Mark(i);
     }
 
-    // moves a thing, whatever it hangs on
     void Put(int i, const Pose& at) {
         State& s = st[i];
         s.grip = (s.parent == -1 ? at : Inverse(Where(s.parent)) * at) * Inverse(s.local);
@@ -744,7 +733,7 @@ private:
                 if (st[k].parent == i && st[k].alive) Remove(int(k));
     }
 
-    // first moments of a thing. early: the map is starting
+    // early: the map is starting
     void Spawn(int i, bool early) {
         st[i].born = true;
         const std::string c = ents[i].cls;
@@ -781,7 +770,6 @@ private:
             st[i].next = now + 15;
     }
 
-    // ---- templates
     std::vector<int> Templated(int t) const {
         std::vector<int> v;
         for (int k = 1; k <= 16; ++k) {
@@ -817,7 +805,7 @@ private:
         return i;
     }
 
-    // makes what a point_template lists. where: puts the template's spot there
+    // where: puts the template's spot there
     bool Make(int t, const Pose* where, int who) {
         const auto from = Templated(t);
         if (from.empty()) return false;
@@ -859,7 +847,6 @@ private:
         return true;
     }
 
-    // ---- the way through the objectives
     bool OnRoute(int id) const { return std::find(route_.begin(), route_.end(), id) != route_.end(); }
 
     void Route() {
@@ -967,7 +954,6 @@ private:
         if (restartAt_ <= 0) restartAt_ = now + 8;
     }
 
-    // ---- words
     std::string Words(const std::string& t) const {
         if (t.empty()) return t;
         const auto it = words.find(Low(t[0] == '#' ? t.substr(1) : t));
@@ -996,7 +982,6 @@ private:
         return n;
     }
 
-    // ---- supplies
     // nothing in the map cares about it, so any item of that kind does
     bool Plain(int i) const {
         if (st[i].wanted || !ents[i].name.empty() || st[i].parent != -1) return false;
@@ -1076,7 +1061,6 @@ private:
         }
     }
 
-    // ---- shapes
     void Bounds(int i, F3& lo, F3& hi) const {
         const State& s = st[i];
         const bool keep = s.parent == -1 && !s.carried;
@@ -1159,7 +1143,6 @@ private:
         return f & roll ? Angles3{0, 0, a} : f & pitch ? Angles3{a, 0, 0} : Angles3{0, a, 0};
     }
 
-    // ---- everything that does something by itself
     void Think(int i, double dt) {
         State& s = st[i];
         const Entity& e = ents[i];
@@ -1232,7 +1215,6 @@ private:
         }
     }
 
-    // children move with their parents
     void Settle() {
         for (int depth = 0; depth < 8; ++depth) {
             bool more = false;
@@ -1246,7 +1228,7 @@ private:
         }
     }
 
-    // takes players along that a moving thing runs into. crush: what happens when they don't fit
+    // crush: what happens when they don't fit
     void Shove(int i, const Pose& was, double dt, float harm) {
         State& s = st[i];
         if (!s.solid || !s.shown || ents[i].part < 0) return;
@@ -1271,7 +1253,6 @@ private:
         s.squash = stuck ? s.squash + float(dt) : 0;
     }
 
-    // ---- doors and buttons
     float Travel(int i, F3& dir) const {
         const Entity& e = ents[i];
         const State& s = st[i];
@@ -1416,7 +1397,6 @@ private:
         s.goal = to;
     }
 
-    // ---- wheels: held, or told where to go
     void TurnWheel(int i, double dt) {
         State& s = st[i];
         const Entity& e = ents[i];
@@ -1467,7 +1447,6 @@ private:
         Shove(i, was, dt, s.flags & 32 || e.Num("dmg") > 0 ? std::max(1.f, e.Num("dmg")) : 0);
     }
 
-    // ---- trains
     int Ahead(int track, bool back) const {
         if (track < 0) return -1;
         if (!back) {
@@ -1635,7 +1614,6 @@ private:
         Put(to, Where(goal) * d);
     }
 
-    // ---- loose things
     void Loose(int i, F3 push) {
         State& s = st[i];
         if (s.kind != Prop || s.carried || ents[i].part < 0) return;
@@ -1667,7 +1645,6 @@ private:
         Put(i, p);
     }
 
-    // ---- damage
     void Hurt(int i, float d, int who, int kind) {
         State& s = st[i];
         const Entity& e = ents[i];
@@ -1744,7 +1721,6 @@ private:
         return std::max(0.05f, e.Num("refiretime", 1));
     }
 
-    // ---- filters
     bool PassFilter(int trigger, int who) const {
         const auto n = Low(ents[trigger].Get("filtername"));
         if (n.empty()) return true;
@@ -1807,7 +1783,6 @@ private:
         return PassFilter(i, who);
     }
 
-    // ---- triggers
     void Enter(int i, int who) {
         State& s = st[i];
         s.in.push_back(who);
@@ -1888,7 +1863,6 @@ private:
         return true;
     }
 
-    // what a trigger does to those inside
     void Act1(int i) {
         State& s = st[i];
         const Entity& e = ents[i];
@@ -2010,7 +1984,6 @@ private:
         }
     }
 
-    // ---- hands
     bool Pickable(int i) const {
         const Entity& e = ents[i];
         const State& s = st[i];
@@ -2225,7 +2198,6 @@ private:
         if (b.aim >= 0) Touch1(b.aim, player);
     }
 
-    // one press of E on it
     void Touch1(int i, int player) {
         const int me = Who(player);
         State& s = st[i];
@@ -2287,7 +2259,6 @@ private:
         return true;
     }
 
-    // ---- zombies
     void Ask(int i) {
         const Pose w = Where(i);
         if (npcs && ents[i].cls != "npc_bullseye")
@@ -2302,7 +2273,6 @@ private:
         return n;
     }
 
-    // a zombie of our own, not one of the map's
     int Zombie(F3 at, float yaw, const char* cls, int maker) {
         if (Alive3() >= mostNpcs) return -1;
         int i = -1;
@@ -2328,7 +2298,6 @@ private:
         return i;
     }
 
-    // its maker hears that it is gone
     void Lost(int i) {
         const int m = st[i].maker;
         st[i].calm = now;
@@ -2536,7 +2505,6 @@ private:
         if (every > 0 && s.wave > 1 && (s.wave - 1) % every == 0) Fire(i, "onresupplywave", i);
     }
 
-    // ---- what a player can be told
     void Order(int who, const std::string& in, const std::string& param, int by) {
         const int n = Num(who);
         if (size_t(n) >= bodies.size()) return;
@@ -2706,7 +2674,6 @@ private:
         s.ran = true;
     }
 
-    // keys a map changes while it runs
     void Rekey(int i, const std::string& k, const std::string& v, int who) {
         State& s = st[i];
         float f[3]{};
@@ -2739,7 +2706,6 @@ private:
         (void)who;
     }
 
-    // ---- inputs
     void Input(int i, const std::string& in, const std::string& param, int who) {
         State& s = st[i];
         const std::string c = ents[i].cls;
@@ -3286,7 +3252,6 @@ private:
         (void)param, (void)i, (void)who;
     }
 
-    // things to see and hear
     void Show(int i, const std::string& in, const std::string& param, float v, bool number, int who) {
         const Entity& e = ents[i];
         const State& s = st[i];
@@ -3375,4 +3340,4 @@ private:
     std::vector<int> loose_;
     mutable int filters_ = 0;
 };
-}  // namespace src
+}

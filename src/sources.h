@@ -1,4 +1,4 @@
-// Finds NMRiH 1 maps and the folders holding their textures and models. Only ever reads them.
+// only ever reads them
 #pragma once
 #include <windows.h>
 #include "logic.h"
@@ -43,7 +43,7 @@ inline std::vector<std::filesystem::path> SteamCommon() {
     return out;
 }
 
-// Folders from which the player opened a map by its full path, so that its name is enough the next time.
+// maps opened once by their full path, so the name is enough the next time
 inline std::vector<std::filesystem::path> KnownFolders(const std::filesystem::path& own) {
     std::vector<std::filesystem::path> out;
     std::error_code ec;
@@ -125,8 +125,8 @@ inline Library FindLibrary(const std::vector<std::filesystem::path>& commons, co
             }
     for (auto& c : commons)
         for (auto& d : std::filesystem::directory_iterator(c.parent_path() / "workshop/content/224260", ec))
-            maps(d.path() / "maps");  // Steam Workshop
-    // The dedicated server lists the Half-Life 2 textures without having them, so folders that do have them go first.
+            maps(d.path() / "maps");  // the workshop
+    // the dedicated server lists the half-life 2 textures without having them, so folders that do have them go first
     for (auto* game :
          {L"Source SDK Base 2013 Multiplayer", L"Counter-Strike Source", L"Half-Life 2", L"Day of Defeat Source"})
         for (auto& c : commons) hl2.push_back(c / game / "hl2");
@@ -146,12 +146,12 @@ inline Library FindLibrary(const std::vector<std::filesystem::path>& commons, co
     return l;
 }
 
-// A workshop map brings its own files, in the folder that holds its "maps" folder.
+// workshop maps bring their own files, in the folder that holds their "maps" folder
 inline void AddOwnFolder(Files& files, const std::filesystem::path& bsp) {
     if (_wcsicmp(bsp.parent_path().filename().c_str(), L"maps") == 0) files.AddFolder(bsp.parent_path().parent_path());
 }
 
-// A file that goes with a map: next to it, or packed inside the .bsp.
+// next to it, or packed inside the .bsp
 inline std::optional<Bytes> Companion(const Files& files, const std::filesystem::path& bsp, const char* tail) {
     std::error_code ec;
     const auto name = bsp.stem().u8string();
@@ -163,4 +163,4 @@ inline std::optional<Bytes> Companion(const Files& files, const std::filesystem:
     if (auto f = files.Read("maps/" + file)) return f;
     return files.Read("mapsno/" + file);  // where some players keep disabled maps
 }
-}  // namespace src
+}

@@ -80,7 +80,6 @@ public:
         return nav;
     }
 
-    // the area under these feet, or a close one
     int At(F3 p) const {
         int best = -1;
         float dist = 200 * 200;
@@ -94,7 +93,7 @@ public:
         return best;
     }
 
-    // where to walk next to get from a to b. false: no way
+    // false: no way
     bool Next(F3 from, F3 to, F3& next) {
         const int a = At(from), b = At(to);
         if (a < 0 || b < 0) return false;
@@ -143,7 +142,7 @@ private:
         return r;
     }
 
-    // from every area the next one on the way to this goal. kept for the last few goals
+    // kept for the last few goals
     const std::vector<int>& Way(int goal) {
         for (auto& w : ways_)
             if (w.first == goal) return w.second;
@@ -179,4 +178,4 @@ private:
     std::vector<std::vector<int>> back_;
     std::vector<std::pair<int, std::vector<int>>> ways_;
 };
-}  // namespace src
+}

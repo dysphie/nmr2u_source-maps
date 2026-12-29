@@ -1,5 +1,4 @@
-// Readers for Source engine files: LZMA, VPK, zip (inside maps), KeyValues, VTF and VMT. No engine calls. Treat all
-// input as untrusted.
+// source engine files. treat all of it as untrusted
 #pragma once
 #include <windows.h>
 #include <algorithm>
@@ -23,7 +22,7 @@ struct Error : std::runtime_error {
     using runtime_error::runtime_error;
 };
 
-// Bounds-checked view: reading past the end throws.
+// reading past the end throws
 struct View {
     const uint8_t* p = nullptr;
     size_t n = 0;
@@ -66,7 +65,6 @@ inline std::string Low(std::string s) {
     return s;
 }
 
-// ---- LZMA ----------------------------------------------------------------------------------------
 inline Bytes Lzma(const uint8_t* props, View in, size_t size) {
     if (size > (512u << 20) || in.n < 5) throw Error("bad compressed data");
     int d = props[0];
@@ -230,13 +228,12 @@ inline Bytes Lzma(const uint8_t* props, View in, size_t size) {
     return out;
 }
 
-// A lump, unpacked if it starts with Valve's LZMA header.
+// unpacked if it starts with valve's lzma header
 inline Bytes Unpack(View v) {
     if (v.n < 17 || memcmp(v.p, "LZMA", 4)) return Bytes(v.p, v.p + v.n);
     return Lzma(v.p + 12, v.sub(17, std::min<size_t>(v.at<uint32_t>(8), v.n - 17)), v.at<uint32_t>(4));
 }
 
-// ---- files ---------------------------------------------------------------------------------------
 inline Bytes ReadAll(const std::filesystem::path& p) {
     std::ifstream f(p, std::ios::binary | std::ios::ate);
     if (!f) throw Error("file not found");
@@ -246,7 +243,7 @@ inline Bytes ReadAll(const std::filesystem::path& p) {
     return b;
 }
 
-// Game files by path such as "materials/x.vmt": first the map's own, then loose folders, then VPK archives.
+// by path such as "materials/x.vmt": the map's own, then loose folders, then vpks
 class Files {
 public:
     void AddZip(Bytes zip) {
@@ -314,7 +311,7 @@ public:
         return {};
     }
 
-    // First file whose name (without folder) matches, for example "w_tool_welder.mdl".
+    // without its folder, for example "w_tool_welder.mdl"
     std::string Find(const std::string& file) const {
         const auto i = byName_.find(Low(file));
         return i == byName_.end() ? "" : i->second;
@@ -382,7 +379,6 @@ private:
     std::unordered_map<std::string, std::string> byName_;
 };
 
-// ---- KeyValues -----------------------------------------------------------------------------------
 struct KV {
     std::string key, value;
     std::vector<KV> kids;
@@ -452,7 +448,7 @@ inline KV ParseKV(const std::string& t) {
     return root;
 }
 
-inline std::string Text(const Bytes& b) {  // UTF-16 or 8-bit text to UTF-8
+inline std::string Text(const Bytes& b) {  // utf-16 or 8-bit text to utf-8
     if (b.size() > 1 && b[0] == 0xff && b[1] == 0xfe) {
         const auto* w = reinterpret_cast<const wchar_t*>(b.data() + 2);
         const int n = int(b.size() / 2 - 1);
@@ -475,8 +471,7 @@ inline bool Numbers(const std::string& s, float* out, int n) {
     return true;
 }
 
-// ---- textures ------------------------------------------------------------------------------------
-enum Format { BGRA8 = 2, DXT1 = 5, DXT3 = 6, DXT5 = 7 };  // Unreal's EPixelFormat
+enum Format { BGRA8 = 2, DXT1 = 5, DXT3 = 6, DXT5 = 7 };  // unreal's EPixelFormat
 
 struct Texture {
     int w = 0, h = 0;
@@ -626,7 +621,7 @@ inline std::optional<Texture> LoadVtf(const Bytes& b, int maxSize) {
             }
             t.mips.push_back(std::move(px));
         }
-        // Block-compressed textures must start on whole blocks.
+        // these must start on whole blocks
         if (t.mips.empty() || (f != BGRA8 && (t.w % 4 || t.h % 4))) return {};
         return t;
     } catch (const std::exception&) {
@@ -634,7 +629,6 @@ inline std::optional<Texture> LoadVtf(const Bytes& b, int maxSize) {
     }
 }
 
-// One mip as RGBA pixels.
 struct Pixels {
     int w = 0, h = 0;
     std::vector<uint32_t> px;
@@ -697,7 +691,7 @@ inline Pixels Decode(const Texture& t, int mip) {
     return o;
 }
 
-// 4x4 pixels (0xAABBGGRR, alpha ignored) to one DXT1 block.
+// 4x4 pixels (0xAABBGGRR, alpha ignored) to one dxt1 block
 inline void EncodeBlock(const uint32_t* px, uint8_t* out) {
     int lo[3] = {255, 255, 255}, hi[3]{};
     for (int i = 0; i < 16; ++i)
@@ -706,7 +700,7 @@ inline void EncodeBlock(const uint32_t* px, uint8_t* out) {
             lo[c] = std::min(lo[c], v);
             hi[c] = std::max(hi[c], v);
         }
-    // Follow the diagonal along which the colours vary.
+    // the diagonal along which the colours vary
     int mid[3], cov[3]{};
     for (int c = 0; c < 3; ++c) mid[c] = (lo[c] + hi[c]) / 2;
     for (int i = 0; i < 16; ++i) {
@@ -721,7 +715,7 @@ inline void EncodeBlock(const uint32_t* px, uint8_t* out) {
     }
     for (int c : {0, 2})
         if (cov[c] < 0) std::swap(lo[c], hi[c]);
-    // Green has one more bit than red and blue. Using it would tint dark greys, so green gets the same steps.
+    // green has one more bit than red and blue. using it tints dark greys
     auto pack = [](const int* c) {
         return uint16_t((c[0] * 31 + 127) / 255 << 11 | ((c[1] * 31 + 127) / 255 * 65 >> 5) << 5 |
                         (c[2] * 31 + 127) / 255);
@@ -745,7 +739,6 @@ inline void EncodeBlock(const uint32_t* px, uint8_t* out) {
     memcpy(out + 4, &ix, 4);
 }
 
-// ---- materials -----------------------------------------------------------------------------------
 struct Vmt {
     std::string shader, base, base2;
     float tint[3] = {1, 1, 1};
@@ -814,4 +807,4 @@ inline Vmt LoadVmt(const Files& fs, const std::string& name) {
     }
     return m;
 }
-}  // namespace src
+}

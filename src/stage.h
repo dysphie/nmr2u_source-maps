@@ -1,5 +1,4 @@
-// what the map does to players, zombies and items. part of mod.cpp
-// the host runs the map. joined pcs get lines of text about what moved and what to show
+// part of mod.cpp. the host runs the map. joined pcs get lines of text about what moved and what to show
 #pragma once
 
 using src::Act;
@@ -46,7 +45,6 @@ static void Tell(int id, const std::string& line) {
             if (g.ready) g_mail[k] += line + "\n";
 }
 
-// ---- sound
 struct Noise {
     F3 at;
     float loud, radius;
@@ -95,7 +93,6 @@ static void Listen(F3 ear, F3 look) {
     g_mixer.Tick(float(g_volume));
 }
 
-// ---- text and shaking, for the player here
 static std::map<std::string, double> g_texts;
 
 static void WriteText(const std::string& name, const std::string& text, float x, float y, float size, uint32_t rgb,
@@ -139,7 +136,6 @@ static void Small() {  // every frame, on every pc
     }
 }
 
-// ---- forces, on the server and on the pc of whoever moves
 struct Pull {
     Vec3 push{};  // cm a second. up is an acceleration, like in the old engine
     bool soft = false;
@@ -170,13 +166,12 @@ static void Tug(void* body, void* move, double dt) {
     if (p.soft) v.z = std::max(v.z, -600.0);
 }
 
-// ---- things that move
 static Shape* ShapeOf(int ent) {
     World& w = *g_world;
     return ent >= 0 && size_t(ent) < w.shapeOf.size() && w.shapeOf[ent] >= 0 ? &w.shapes[w.shapeOf[ent]] : nullptr;
 }
 
-static void MakeCopy(int ent, int orig) {  // a mesh for something a template made
+static void MakeCopy(int ent, int orig) {
     World& w = *g_world;
     if (ShapeOf(ent) || orig < 0 || size_t(orig) >= w.scene->entities.size()) return;
     const auto it = w.keep.find(w.scene->entities[orig].part);
@@ -212,7 +207,6 @@ static void Broke(int ent, bool broken, F3 from) {
     if (broken) Shatter(s->part, at, from);
 }
 
-// ---- zombies
 struct Zed {
     F3 feet, was;
     F3 home;
@@ -224,7 +218,7 @@ struct Zed {
 static std::map<int, Zed> g_zeds;      // by entity
 static std::map<int, float> g_health;  // of players
 static bool g_still;
-static double g_loud;  // a gun went off
+static double g_loud;
 
 static bool Clear(F3 a, F3 b) {  // b may be inside a body
     float t;
@@ -310,7 +304,6 @@ static void Herd() {  // a few times a second
     }
 }
 
-// ---- cameras the map shows instead of the player's eyes
 static std::map<int, int> g_films;  // player, entity
 
 static std::string FilmLine(int id, int ent) {
@@ -320,7 +313,6 @@ static std::string FilmLine(int id, int ent) {
     return Fmt("camera\t%d\t%.1f\t%.1f\t%.1f\t%.1f\t%.1f\t%.1f", id, at.x, at.y, at.z, -a.pitch, -a.yaw, a.roll);
 }
 
-// ---- the map asks for something
 static void Obey(const Act& a, const Ids& ids, src::Game& g) {
     World& w = *g_world;
     if (!w.ready) return;
@@ -508,7 +500,6 @@ static void Quiet() {  // nothing of the map stays behind
     g_still = false;
 }
 
-// after every tick of a game: what it does to bodies
 static void Forces(src::Game& g, const Ids& ids, const std::map<int, void*>& joined) {
     struct Last {
         std::string pull, feel;
@@ -542,7 +533,6 @@ static void Forces(src::Game& g, const Ids& ids, const std::map<int, void*>& joi
     }
 }
 
-// ---- joined players
 static void MailRun() {  // the host's side
     static double next;
     if (Now() < next || g_api->joined()) return;

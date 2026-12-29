@@ -1,11 +1,9 @@
-// nmrih objective files, their texts, and rigid transforms
 #pragma once
 #include <chrono>
 #include <random>
 #include "world.h"
 
 namespace src {
-// ---- .nmo ----------------------------------------------------------------------------------------
 struct Objective {
     int id = 0;
     std::string name, text, boundary;
@@ -68,7 +66,6 @@ inline Nmo LoadNmo(const Bytes& b) {
     return n;
 }
 
-// ---- rigid transforms ----------------------------------------------------------------------------
 struct Pose {
     std::array<F3, 3> r{F3{1, 0, 0}, F3{0, 1, 0}, F3{0, 0, 1}};
     F3 t;
@@ -105,4 +102,4 @@ inline std::map<std::string, std::string> LoadWords(const Bytes& b) {
     go(r, 0);
     return w;
 }
-}  // namespace src
+}

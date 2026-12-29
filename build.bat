@@ -1,5 +1,4 @@
 @echo off
-rem Makes mod.dll. Needs Visual Studio C++ and a clone of nmrih2_unchained next to this folder.
 setlocal
 cd /d "%~dp0"
 set "ROOT=..\nmrih2_unchained"

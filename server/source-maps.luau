@@ -1,4 +1,3 @@
--- does to players, zombies and items what the map asks for. mod.dll calls it
 local items = {
     fa_1911 = "Handgun_M1911", fa_m92fs = "Handgun_M9A1", fa_glock17 = "Handgun_Eder17", fa_mkiii = "Handgun_GruberMkVII",
     fa_sw686 = "Handgun_SE686", fa_870 = "Shotgun_870", fa_500a = "Shotgun_590A1", fa_superx3 = "Shotgun_M1014",

@@ -1,4 +1,3 @@
-// plays the map's own .wav and .mp3 files
 #pragma once
 #include <windows.h>
 #include <xaudio2.h>
@@ -258,4 +257,4 @@ private:
     std::map<int, Voice> live_;
     std::map<std::string, std::shared_ptr<Slot>> clips_;
 };
-}  // namespace snd
+}

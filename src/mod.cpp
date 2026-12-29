@@ -1,4 +1,3 @@
-// !bsp: builds a No More Room in Hell 1 map high above the current level and runs its objectives.
 #include <windows.h>
 #include <atomic>
 #include <mutex>
@@ -10,7 +9,7 @@
 #include "sdk/overlay.h"
 #include "sdk/game.h"
 
-extern char* Unchained_Image;  // the game; tests point it at a stand-in
+extern char* Unchained_Image;  // the game, or the stand-in of the tests
 
 namespace feature_maps {
 
@@ -33,7 +32,7 @@ static std::wstring Wide(const std::string& s) {
     return w;
 }
 
-static int g_answer;  // the player who gave the command, if they joined from another PC
+static int g_answer;  // who gave the command, if they joined from another pc
 
 static void Say(const std::wstring& t) {
     if (g_answer)
@@ -42,7 +41,6 @@ static void Say(const std::wstring& t) {
         g_api->print(g_self, t.c_str());
 }
 
-// ---- engine calls -------------------------------------------------------------------------------
 static char* Base() {
     static char* b = reinterpret_cast<char*>(GetModuleHandleW(nullptr));
     return Unchained_Image ? Unchained_Image : b;
@@ -87,7 +85,6 @@ static uint64_t Name(const char* s) {
 
 static Transform At0(Vec3 p) { return {{0, 0, 0, 1}, p, 0, {1, 1, 1}, 0}; }
 
-// ---- state --------------------------------------------------------------------------------------
 static bool g_on, g_hud = true;
 static double g_scale = 2.2, g_bright = 1, g_worldLight = 0.2, g_playerLight = 1;
 static std::wstring g_dir;
@@ -130,7 +127,7 @@ struct World {
     Vec3 origin{}, back{};
     std::optional<src::Nav> nav;
     bool shared = false, again = false, hunt = false;  // shared: one map for everybody, run by the host. hunt: waves
-    std::vector<int> ids{1};                           // the players in it
+    std::vector<int> ids{1};
     std::vector<Shape> shapes;
     std::vector<int> shapeOf;  // by entity
     std::set<int> moved;
@@ -151,8 +148,7 @@ struct World {
 
 static std::unique_ptr<World> g_world;
 
-// Somebody who joined. Their PC builds the same map. This PC decides what the map does to them and keeps a separate
-// state of the map for each player.
+// somebody who joined. their pc builds the same map, this one keeps a separate state of it for each player
 struct Guest {
     bool ready = false, told = false;
     unsigned keys = 0;
@@ -204,7 +200,6 @@ static double Now() {
     return double(t.QuadPart) / f.QuadPart;
 }
 
-// ---- the level underneath ------------------------------------------------------------------------
 static void* ObjectClassOf(uint32_t any) {
     void* c = Fn<void* (*)()>(any)();
     return static_cast<char*>(At<void**>(c, off::ClassChain)[0]) - off::ClassChain;
@@ -294,7 +289,6 @@ static void CoverLevel(bool on) {  // the level's own objectives and fog make no
     }
 }
 
-// ---- textures and materials ---------------------------------------------------------------------
 static void* MakeTexture(src::Texture& t) {
     if (t.mips.empty()) return nullptr;
 
@@ -306,7 +300,7 @@ static void* MakeTexture(src::Texture& t) {
     void* tex = Fn<void* (*)(int, int, uint8_t, uint64_t, const void*)>(off::CreateTexture)(t.w, t.h, uint8_t(t.format),
                                                                                             0, &none);
     if (!tex) return nullptr;
-    At<uint8_t>(tex, off::TextureFlags) |= 1;  // all of it stays in memory: there is no file to stream it from
+    At<uint8_t>(tex, off::TextureFlags) |= 1;  // there is no file to stream it from
     char* platform = At<char*>(tex, off::TexturePlatformData);
     if (!platform) return nullptr;
     auto& mips = At<Array<char*>>(platform, off::PlatformMips);
@@ -414,7 +408,7 @@ static void ApplyMaterial(void* comp, int section, int id) {
         base ? Virt<void* (*)(void*, int, void*, uint64_t)>(comp, off::VtCreateMid)(comp, section, base, 0) : nullptr;
     w.mids[id] = mid;
     if (!mid) return;
-    // Textures live as long as a material uses them, so make them right before it.
+    // textures live as long as a material uses them, so make them right before it
     auto texture = [&](std::vector<void*>& made, std::vector<src::Texture>& from, int i) -> void* {
         if (i < 0) return nullptr;
         if (!made[i]) made[i] = MakeTexture(from[i]);
@@ -431,11 +425,10 @@ static void ApplyMaterial(void* comp, int section, int id) {
     Light(mid, m);
 }
 
-// ---- geometry -----------------------------------------------------------------------------------
 using Vecs = Array<Vec3>;
 
-static void* AddMesh(bool still = false) {  // still: what stands on it needs no name both PCs know, so the server can
-                                            // correct where players are
+// still: what stands on it needs no name both pcs know, so the server can correct where players are
+static void* AddMesh(bool still = false) {
     void* m = Fn<void* (*)(void*, void*, uint64_t, int, void*, bool, void*, void*)>(off::NewObject)(
         g_world->actor, Fn<void* (*)()>(off::ProcMeshClass)(), 0, 0, nullptr, false, nullptr, nullptr);
     if (!m) return nullptr;
@@ -543,7 +536,6 @@ static void* WorldObject() {
 
 static Vec3 CharAt() { return At<Transform>(At<void*>(g_char, off::RootComponent), off::ComponentToWorld).pos; }
 
-// ---- breaking -----------------------------------------------------------------------------------
 static double Rand(double a, double b) { return a + (b - a) * std::rand() / RAND_MAX; }
 
 static bool Trace(const Vec3& a, const Vec3& b, float& time) {
@@ -684,8 +676,7 @@ static void MoveShards(double dt) {
     });
 }
 
-// ---- light on the player ------------------------------------------------------------------------
-// The map glows with its own stored light. The level below, which may be pitch dark, lights hands and weapons.
+// the map glows with its own stored light. the level below may be pitch dark, so this lights hands and weapons
 static bool IsPrimitive(void* o) {
     void* cls = At<void*>(o, off::ObjectClass);
     void* want = Fn<void* (*)()>(off::PrimitiveClass)();
@@ -778,7 +769,7 @@ static void Spawn() {
 }
 
 static void Send(void* body, Vec3 at,
-                 double yaw) {  // moves somebody who joined; their view turns by a message to their PC
+                 double yaw) {  // their view turns by a message to their pc
     const Vec3 rot{0, yaw, 0};
     Virt<bool (*)(void*, const Vec3*, const Vec3*, bool, bool)>(body, off::VtTeleportTo)(body, &at, &rot, false, true);
     if (void* m = At<void*>(body, off::CharacterMovement)) At<Vec3>(m, off::Velocity) = {0, 0, 0};
@@ -887,7 +878,7 @@ static F3 InMap(const Vec3& c, double z) {
 
 #include "stage.h"
 
-static bool Begin() {  // the worker has finished: make the actor that holds everything
+static bool Begin() {
     const Vec3 here = CharAt(), back = g_world && g_world->ready ? g_world->back : here;
     Remove(true);  // wait on the level: the old floor is about to go
     g_world = std::make_unique<World>();
@@ -979,7 +970,7 @@ static bool Begin() {  // the worker has finished: make the actor that holds eve
     return true;
 }
 
-static void Again() {  // from the start, for everybody
+static void Again() {
     World& w = *g_world;
     w.again = false;
     if (!g_api->joined()) g_api->call_native(g_self, "source-maps.do", "clear");
@@ -989,7 +980,7 @@ static void Again() {  // from the start, for everybody
     for (size_t i = w.scene->entities.size(); i < w.game->ents.size(); ++i) MakeCopy(int(i), w.game->Origin(int(i)));
     Spawn();
     if (w.shared)
-        for (auto& [id, g] : g_guests) g.body = nullptr;  // puts them at the start
+        for (auto& [id, g] : g_guests) g.body = nullptr;
 }
 
 static void Build() {  // a little every frame, so the game keeps responding
@@ -1017,7 +1008,6 @@ static void Build() {  // a little every frame, so the game keeps responding
     if (w.scene->missing) Log("%d files were not found", w.scene->missing);
 }
 
-// ---- playing ------------------------------------------------------------------------------------
 static bool Focused() {
     static HWND w;
     if (!IsWindow(w)) w = overlay::GameWindow();
@@ -1063,7 +1053,7 @@ static void Climb(void* move, const Vec3& input, F3 feet, F3 look, bool jump, do
                                      up * speed};
 }
 
-static std::wstring Heading(const src::Player& p) {  // distance and direction of the goal
+static std::wstring Heading(const src::Player& p) {
     const auto g = g_world->game->Goal();
     if (!g) return L"";
     const F3 d = *g - p.eye;
@@ -1074,7 +1064,7 @@ static std::wstring Heading(const src::Player& p) {  // distance and direction o
            std::to_wstring(int(src::Len(d) * g_world->scene->scale / 100)) + L" m";
 }
 
-// Runs before every step of every player, the same on their PC and on the server.
+// before every step of every player, the same on their pc and on the server
 static void (*oPerform)(void*, float);
 
 static void hkPerform(void* move, float dt) {
@@ -1090,7 +1080,6 @@ static void hkPerform(void* move, float dt) {
     oPerform(move, dt);
 }
 
-// While hosting: the map as it is for everybody who joined and has built it.
 static void Others(double dt) {
     World& w = *g_world;
     if (g_api->joined() || w.shared) return;
@@ -1146,7 +1135,7 @@ static void MoveParts() {
     for (auto& s : w.game->st) s.dirty = false;
 }
 
-static std::pair<std::wstring, std::wstring> Task(const src::Player& p) {  // title and line of the objective
+static std::pair<std::wstring, std::wstring> Task(const src::Player& p) {
     src::Game& g = *g_world->game;
     std::wstring title;
     if (g.StepCount()) {
@@ -1171,7 +1160,6 @@ static bool Living(int id) {
     return it == g_health.end() || it->second > 0;
 }
 
-// one tick of the map for everybody in it
 static void Run(double dt, const src::Player& me) {
     World& w = *g_world;
     if (!w.shared) {
@@ -1273,7 +1261,7 @@ static void Play(void*, const Vec3&, double dt) {
                                                                           {VK_RBUTTON, src::kAttack2},
                                                                           {VK_SPACE, src::kJump}})
         if (Down(vk)) p.keys |= bit;
-    // The game says when a shot leaves the gun or a swing comes down; whatever is first in the way takes it.
+    // the game says when a shot leaves the gun or a swing comes down. whatever is first in the way takes it
     const bool shot = g_shots > 0 && (g_guests.empty() || Down(VK_LBUTTON)),
                swing = g_swingAt > 0 && Now() >= g_swingAt;
     if (shot) g_loud = Now();
@@ -1292,7 +1280,7 @@ static void Play(void*, const Vec3&, double dt) {
         p.damage = shot ? 45.f : 60.f;
         p.kind = shot ? 2 : 128;
     }
-    if (p.feet.z < w.scene->lo.z - 300) {  // fell out of the map; far below means the player left it
+    if (p.feet.z < w.scene->lo.z - 300) {  // fell out of the map. far below means the player left it
         if (c.z > w.origin.z + w.scene->lo.z / k - 30000) Spawn();
         p.alive = false;
     }
@@ -1331,7 +1319,6 @@ static void Play(void*, const Vec3&, double dt) {
     ShowText(g_hud ? title : L"", g_hud ? line : L"", Wide(w.game->Prompt()));
 }
 
-// A shot or a swing by the player.
 static void (*oShot)(void*, void*, void*, void*);
 static void (*oSwing)(void*, void*, void*, float, void*);
 
@@ -1358,7 +1345,7 @@ static void hkSwing(void* self, void* mesh, void* anim, float length, void* ref)
     }
 }
 
-static bool Ready() {  // takes what the worker loaded and builds it; true once the map stands
+static bool Ready() {  // true once the map stands
     if (g_load == 3) {
         g_load = 0;
         ShowText(L"", L"", L"");
@@ -1382,7 +1369,6 @@ static bool Ready() {  // takes what the worker loaded and builds it; true once 
     return false;
 }
 
-// Every frame, after the player moved.
 using MoveFn = void (*)(void*, const Vec3*, float);
 static MoveFn oMove;
 
@@ -1398,7 +1384,7 @@ static void hkMove(void* c, const Vec3* input, float dt) {
     if (Ready()) Play(c, *input, dt);
 }
 
-// The same on a server that nobody plays on: only the map and those who joined.
+// on a server that nobody plays on: only the map and those who joined
 static void Alone(double dt) {
     g_char = g_api->world();
     g_nobody = true;
@@ -1412,7 +1398,6 @@ static void Alone(double dt) {
     MoveShards(dt);
 }
 
-// ---- loading ------------------------------------------------------------------------------------
 static void Load(src::MapFile map, std::vector<std::filesystem::path> content, double scale) {
     try {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
@@ -1485,7 +1470,6 @@ static bool OpenNamed(const std::string& name) {
     return false;
 }
 
-// Builds what the host has, in the same place.
 static void Follow() {
     void* const here = g_api->world();
     if (!g_on || g_load || !here) return;
@@ -1508,9 +1492,8 @@ static void Follow() {
     if (good) OpenNamed(n);
 }
 
-// ---- for other mods ------------------------------------------------------------------------------
-// source-maps.list: the maps that came with mods, a line each. source-maps.load: builds one by name; returns nothing on
-// failure. The forward source-maps.changed says that the list changed, also when the player switches this mod off.
+// source-maps.list: the maps that came with mods, a line each. source-maps.load: builds one by name, returns nothing
+// on failure. the forward source-maps.changed says that the list changed, also when this mod goes off
 static std::set<std::string> g_offered;
 
 static void Offer(bool on = true) {
@@ -1611,7 +1594,7 @@ static bool Command(const std::wstring& raw) {
     if (!arg.empty()) {
         std::error_code ec;
         if (const std::filesystem::path f = typed;
-            // From a player here only, and no other computer: asking one tells it who we are.
+            // from a player here only, and no other computer: asking one tells it who we are
             !g_answer && f.is_absolute() && !f.native().starts_with(L"\\\\") && !f.native().starts_with(L"//") &&
             menu::Lower(f.extension().wstring()) == L".bsp" && std::filesystem::exists(f, ec)) {
             src::KnowFolder(std::filesystem::path(g_dir) / L"maps", f.parent_path());
@@ -1643,13 +1626,12 @@ static bool Command(const std::wstring& raw) {
     return true;
 }
 
-// ---- text on screen -----------------------------------------------------------------------------
 static void Draw(Gdiplus::Graphics& g, int width) {
     using namespace Gdiplus;
     std::lock_guard l(g_textLock);
     g.SetSmoothingMode(SmoothingModeAntiAlias);
     g.SetTextRenderingHint(TextRenderingHintAntiAlias);
-    // Where the game shows its own objectives, and in the same look.
+    // same place and look as the game's own objectives
     auto text = [&](const std::wstring& s, const wchar_t* face, float x, float y, float w, float size, Color c,
                     StringAlignment al) {
         if (s.empty()) return 0.f;
@@ -1816,7 +1798,7 @@ bool Event(int event, intptr_t arg) {
     }
     return false;
 }
-}  // namespace feature_maps
+}
 
 #include "sdk/native.h"
 UNCHAINED_NATIVE(feature_maps)
