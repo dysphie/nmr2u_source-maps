@@ -3,7 +3,7 @@
 local items = {
     fa_1911 = "Handgun_M1911", fa_m92fs = "Handgun_M9A1", fa_glock17 = "Handgun_M9A1", fa_mkiii = "Handgun_GruberMkVII",
     fa_sw686 = "Handgun_Model13", fa_870 = "Shotgun_590A1", fa_500a = "Shotgun_590A1", fa_superx3 = "Shotgun_RX12",
-    fa_sv10 = "Shotgun_DT11", fa_1022 = "Rifle_Gruber922", fa_1022_25mag = "Rifle_Gruber922", fa_sks = "Rifle_M14",
+    fa_sv10 = "Shotgun_DT11", fa_1022 = "Rifle_Gruber922", fa_ruger1022 = "Rifle_Gruber922", fa_1022_25mag = "Rifle_Gruber922", fa_sks = "Rifle_M14",
     fa_sks_nobayo = "Rifle_M14", fa_cz858 = "Rifle_M14", fa_m16a4 = "Rifle_MC15", fa_m16a4_carryhandle = "Rifle_MC15",
     fa_fnfal = "Rifle_M14", fa_mp5a3 = "SMG_MP5", fa_mac10 = "SMG_PD45", fa_sako85 = "Rifle_Hunter85",
     fa_sako85_ironsights = "Rifle_Hunter85", fa_jae700 = "Rifle_Hunter85", fa_winchester1892 = "Rifle_Winchester_1873",
@@ -20,13 +20,14 @@ local items = {
 }
 local ammo = {
     ammobox_9mm = "AmmoBox_9mm", ammobox_45acp = "AmmoBox_45ACP", ammobox_357 = "AmmoBox_357",
-    ammobox_12gauge = "AmmoBox_Shotgun_12G", ammobox_22lr = "AmmoBox_22LR", ammobox_308 = "AmmoBox_308",
+    ammobox_12gauge = "AmmoBox_Shotgun_12G", ammobox_12g = "AmmoBox_Shotgun_12G", ammobox_22lr = "AmmoBox_22LR", ammobox_308 = "AmmoBox_308",
     ammobox_556 = "AmmoBox_556mm", ammobox_762 = "AmmoBox_308", ammobox_762mm = "AmmoBox_308",
 }
 
 local laid, zeds, wanted, cams, soon = {}, {}, {}, {}, {}
 
 local function name(class, full)
+    class = string.gsub(class, "#%d+$", "")
     if ammo[class] then return ammo[class] .. (full > 0.66 and "_Large" or full > 0.33 and "_Medium" or "_Small") end
     return items[class]
 end
@@ -62,7 +63,6 @@ On("zombie_spawn", function(e)
     z:SetOrigin(w.at)
     z:SetMind(false)
     z:Face(w.yaw)
-    if w.scale ~= 1 then z:SetScale(w.scale) end
     -- they walk by animation, which the game stops for all but a few behind your back
     local mesh = z:GetComponent("SkeletalMeshComponentBudgeted")
     if mesh then
@@ -117,7 +117,7 @@ end
 function verbs.npc(a)
     zeds[a[1]] = true
     table.insert(soon, { ent = a[1], at = Vector(tonumber(a[2]), tonumber(a[3]), tonumber(a[4])), yaw = tonumber(a[5]),
-        kind = a[6], scale = tonumber(a[7]), tries = 0 })
+        kind = a[6], tries = 0 })
 end
 
 function verbs.gone(a) gone(a[1]) end
@@ -154,6 +154,36 @@ each({
         if cams[p.id] then cams[p.id]:Remove() cams[p.id] = nil end
     end,
 }, who)
+
+local held = {}  -- how their hands were
+
+local function hand(slot, to)
+    local was = slot:Get("SlotState")
+    if was == to then return end
+    slot:Set("SlotState", to)
+    slot:Call("OnRep_SlotState", was)
+end
+
+function verbs.carry(a)
+    local p = who(a[1])
+    if not p then return end
+    local on = a[2] == "1"
+    p[if on then "AddTag" else "RemoveTag"](p, "Status.Block.Sprinting")
+    for slot, was in held[p.id] or {} do
+        if slot:IsValid() then hand(slot, was) end
+    end
+    held[p.id] = nil
+    local eq = on and p:GetComponent("KCharacterEquipmentComponent")
+    if not eq then return end
+    held[p.id] = {}
+    for _, k in { "MainHand", "OffHand" } do
+        local slot = eq:Call("GetSlot", k)
+        if slot then
+            held[p.id][slot] = slot:Get("SlotState")
+            hand(slot, "Disabled")
+        end
+    end
+end
 
 function verbs.fade(a)
     local p = who(a[1])
@@ -208,6 +238,18 @@ local function angles(m)
     local x, y, z = m[1], m[2], m[3]
     if math.abs(x.z) > 0.9999 then return 90 * math.sign(x.z), math.deg(math.atan2(-y.x, y.y)), 0 end
     return math.deg(math.asin(x.z)), math.deg(math.atan2(x.y, x.x)), math.deg(math.atan2(-y.z, z.z))
+end
+
+function verbs.aimed(a)  -- something of the game to pick up right where they look
+    local p = who(a[1])
+    local eyes = p and p:GetEyes()
+    if not eyes then return end
+    local d = axes(eyes.angles)[1]
+    for _, i in GetItemsNear(eyes.at, 220) do
+        local v = i:GetOrigin() - eyes.at
+        local far = v:Dot(d)
+        if far > 0 and (v - d * far):Length() < 25 then return "1" end
+    end
 end
 
 -- box around what you see of it. the game's own is padded by a mile

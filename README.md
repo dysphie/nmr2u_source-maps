@@ -39,7 +39,7 @@ Zombies, weapons and items are the ones from this game. Sounds come from the map
 
 - VScript. Maps that need it load, but whatever the script does won't happen
 - Lights that switch on and off, particles, sprites, prop animations
-- Most physics. All you can do with loose props is carry them and knock them over
+- Most physics. All you can do with loose props is carry, throw and push them
 - Playing an NMRiH map with several people is new and hasn't been tested properly yet, so tell me what breaks
 
 

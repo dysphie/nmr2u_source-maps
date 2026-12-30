@@ -204,7 +204,9 @@ static void Broke(int ent, bool broken, F3 from) {
     const src::Entity& e = w.scene->entities[q.entity];
     const src::Pose at{src::Axes({float(-s->rot.x), float(-s->rot.y), float(s->rot.z)}), ToMap(s->pos)};
     PlayHit(e.stuff + (broken ? " break" : " hit"), at * ((q.lo + q.hi) * 0.5f));
-    if (broken) Shatter(s->part, at, from);
+    if (!broken) return;
+    for (auto& x : w.shards) x.rest = false;
+    Shatter(s->part, at, from);
 }
 
 struct Zed {
@@ -429,11 +431,10 @@ static void Obey(const Act& a, const Ids& ids, src::Game& g) {
         }
         case Act::Npc: {
             if (joined || a.text.find("zombie") == a.text.npos) return;
-            const bool kid = a.text.find("kid") != a.text.npos;
-            const char* kind = kid || a.text.find("runner") != a.text.npos || a.text.find("turned") != a.text.npos
-                                   ? "runner"
-                               : a.text.find("crawl") != a.text.npos ? "crawler"
-                                                                     : "walker";  // their shambler is a gas one
+            const auto is = [&](const char* w) { return a.text.find(w) != a.text.npos; };
+            const char* kind = is("runner") || is("turned") || is("kid") ? "runner"
+                               : is("crawl")                             ? "crawler"
+                                                                         : "walker";  // their shambler is a gas one
             const Vec3 p = Standing(a.at);
             Zed z;
             z.feet = z.was = z.home = a.at;
@@ -441,7 +442,7 @@ static void Obey(const Act& a, const Ids& ids, src::Game& g) {
             z.yaw = a.a;
             z.since = Now();
             g_zeds[a.ent] = z;
-            Do(Fmt("npc\t%d\t%.1f\t%.1f\t%.1f\t%.0f\t%s\t%.2f", a.ent, p.x, p.y, p.z, -a.a, kind, kid ? 0.72 : 1.0));
+            Do(Fmt("npc\t%d\t%.1f\t%.1f\t%.1f\t%.0f\t%s", a.ent, p.x, p.y, p.z, -a.a, kind));
             return;
         }
         case Act::Gone:
@@ -459,6 +460,9 @@ static void Obey(const Act& a, const Ids& ids, src::Game& g) {
             return;
         case Act::Freeze:
             each("freeze", Fmt("\t%d", int(a.a > 0)));
+            return;
+        case Act::Carry:
+            each("carry", Fmt("\t%d", int(a.a > 0)));
             return;
         case Act::FreezeNpcs:
             g_still = a.a > 0;

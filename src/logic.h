@@ -31,6 +31,7 @@ struct Act {
         Gone,      // ent: take its body away
         Strip,     // who
         Freeze,    // who, a
+        Carry,     // who, a = 1 while they hold something
         FreezeNpcs,
         Infect,
         Camera,  // who, ent, a = 1 on
@@ -97,6 +98,7 @@ public:
         double shut = -1;
         unsigned was = 0;
         double burn = 0, burnt = 0;
+        float turn = 0;  // where they looked last, for what they carry
     };
 
     std::function<void(const std::string&)> say = [](auto&) {};
@@ -106,6 +108,8 @@ public:
     std::function<bool(int, const std::string&)> take = [](int, auto&) { return false; };  // same, out of a box
     std::function<bool(int, int)> box = [](int, int) { return false; };  // player, open box or -1. false: nothing to list
     std::function<float(F3, float)> floor = [](F3, float) { return -1.f; };                // free way down, -1 none
+    std::function<float(F3, F3)> way = [](F3, F3) { return 1.f; };                         // how much of it is free, 0 to 1
+    std::function<bool(int)> busy = [](int) { return false; };  // player, about to pick up something of the game
     std::function<bool(F3)> seen = [](F3) { return false; };
     bool npcs = false;   // whether Act::Npc does anything
     bool items = false;  // whether Act::Loot does
@@ -143,6 +147,8 @@ public:
         early_.clear();
         fired_.clear();
         route_.clear();
+        for (size_t k = 0; k < bodies.size(); ++k)
+            if (bodies[k].carrying >= 0) act({.what = Act::Carry, .who = int(k)});
         for (auto& b : bodies) b = {};
         current_ = nullptr;
         done_ = extracting_ = lost_ = waves_ = false;
@@ -259,6 +265,12 @@ public:
                (s.kind == Button || Has(i, "ontakedamage") || Has(i, "ondamaged"));
     }
 
+    // players walk through it, bullets don't
+    static bool Debris(const Entity& e) {
+        const int f = int(e.Num("spawnflags"));
+        return (e.cls.starts_with("prop_physics") && (f & 4)) || (e.cls.starts_with("func_physbox") && (f & 0x4000));
+    }
+
     bool Visible(int i) const { return st[i].alive && st[i].shown; }
 
     bool SolidNow(int i) const {
@@ -273,7 +285,7 @@ public:
     std::string Prompt(int player = 0) const {
         if (size_t(player) >= bodies.size()) return "";
         const Body& b = bodies[player];
-        if (b.aim < 0 || size_t(b.aim) >= st.size()) return b.carrying >= 0 ? Label(b.carrying) + "|E|Put down" : "";
+        if (b.aim < 0 || size_t(b.aim) >= st.size()) return "";
         const std::string& c = ents[b.aim].cls;
         const State& s = st[b.aim];
         if (s.kind == Hold) {
@@ -717,9 +729,9 @@ private:
         for (auto& e : ents) {
             if (e.cls == "filter_activator_name" && !Low(e.Get("filtername")).starts_with("!"))
                 names.push_back(Low(e.Get("filtername")));
+            if (e.cls.starts_with("phys_"))
+                for (auto* k : {"attach1", "attach2"}) tied_.insert(Low(e.Get(k)));
             if (e.cls == "filter_activator_class") kinds.push_back(Low(e.Get("filterclass")));
-            if (e.cls == "trigger_progress_weapon")
-                for (auto* k : {"valid_weapon1", "valid_weapon2"}) kinds.push_back(Low(e.Get(k)));
         }
         for (size_t i = 0; i < st.size(); ++i) {
             if (st[i].kind != Prop && st[i].kind != Item) continue;
@@ -742,7 +754,10 @@ private:
         s.alive = false;
         Mark(i);
         for (auto& b : bodies) {
-            if (b.carrying == i) b.carrying = -1;
+            if (b.carrying == i) {
+                b.carrying = -1;
+                act({.what = Act::Carry, .who = int(&b - bodies.data())});
+            }
             if (b.aim == i) b.aim = -1;
             if (b.ui == i) b.ui = -1;
         }
@@ -761,7 +776,9 @@ private:
         st[i].born = true;
         const std::string c = ents[i].cls;
         const State& s = st[i];
-        if (items && s.kind == Item && Plain(i)) {
+        if (items && Useless(i)) {
+            Remove(i, false);
+        } else if (items && s.kind == Item && Plain(i)) {
             Lay(i, c, 1);
             Remove(i, false);
         } else if (c == "random_spawner") {
@@ -1005,6 +1022,13 @@ private:
         return n;
     }
 
+    // nmrih2 has no such thing, and the jobs for it work with empty hands
+    bool Useless(int i) const {
+        return !st[i].wanted && !Has(i, "onplayerpickup") && !Has(i, "onpickup") &&
+               Is(ents[i].cls, {"tool_welder", "tool_extinguisher", "tool_flare_gun", "item_walkietalkie", "ammobox_flare",
+                                "ammobox_fuel"});
+    }
+
     // nothing in the map cares about it, so any item of that kind does
     bool Plain(int i) const {
         if (st[i].wanted || !ents[i].name.empty() || st[i].parent != -1) return false;
@@ -1203,6 +1227,9 @@ private:
                 Trigger(i);
                 break;
             case Prop:
+                if (!Bump(i, dt) && s.falling) Fall(i, dt);
+                break;
+            case Item:
                 if (s.falling) Fall(i, dt);
                 break;
             case Maker:
@@ -1639,24 +1666,98 @@ private:
 
     void Loose(int i, F3 push) {
         State& s = st[i];
-        if (s.kind != Prop || s.carried || ents[i].part < 0) return;
+        if ((s.kind != Prop && s.kind != Item) || s.carried || ents[i].part < 0) return;
         s.frozen = false;
         s.vel = s.vel + push;
         s.falling = true;
+    }
+
+    // nothing holds it in place
+    bool Movable(int i) const {
+        const Entity& e = ents[i];
+        const State& s = st[i];
+        return s.kind == Prop && e.part >= 0 && s.alive && s.shown && !s.frozen && !s.carried && s.parent == -1 &&
+               e.cls != "item_inventory_box" && !Pickable(i) && Size(i) < 160 && (e.name.empty() || !tied_.count(Low(e.name)));
+    }
+
+    bool Liftable(int i) const {
+        return Movable(i) && Size(i) < 90 && !(st[i].flags & (ents[i].brush ? 0x202000 : 512));
+    }
+
+    // from its middle to just outside its box, along a flat direction
+    F3 Edge(int i, F3 d) const {
+        F3 a, b;
+        Bounds(i, a, b);
+        const F3 half = (b - a) * 0.5f;
+        return d * (0.5f + std::min(half.x / std::max(std::abs(d.x), 1e-3f), half.y / std::max(std::abs(d.y), 1e-3f)));
+    }
+
+    // what stands on it falls
+    void Topple(int i) {
+        F3 lo, hi, a, b;
+        Bounds(i, lo, hi);
+        for (size_t k = 0; k < st.size(); ++k) {
+            if (int(k) == i || st[k].falling || !(Movable(int(k)) || Pickable(int(k))) || st[k].carried) continue;
+            Bounds(int(k), a, b);
+            if (a.x > hi.x || b.x < lo.x || a.y > hi.y || b.y < lo.y || a.z < hi.z - 4 || a.z > hi.z + 6) continue;
+            Loose(int(k), {});
+            Topple(int(k));
+        }
+    }
+
+    // bodies push it aside, or up when it's on their head
+    bool Bump(int i, double dt) {
+        if (!Movable(i)) return false;
+        bool met = false;
+        for (const Body& b : bodies) {
+            if (!b.p.alive || !Inside(i, Low3(b) - F3{4, 4, 0}, High3(b) + F3{4, 4, 6})) continue;
+            F3 lo, hi;
+            Bounds(i, lo, hi);
+            if (hi.z < b.p.feet.z + 4) continue;  // they stand on it
+            met = true;
+            const F3 mid = (lo + hi) * 0.5f;
+            F3 d{mid.x - b.p.feet.x, mid.y - b.p.feet.y, 0}, step;
+            if (Len(d) < 1) d = {b.p.look.x, b.p.look.y, 0};
+            d = Norm(d);
+            const F3 side = mid + Edge(i, d), by = d * (80 * float(dt));
+            if (way(side, side + by + d) >= 1) step = by;
+            if (lo.z > b.p.feet.z + 45) {
+                const F3 up{0, 0, std::clamp(High3(b).z + 4 - lo.z, 0.f, 300 * float(dt))}, top{mid.x, mid.y, hi.z + 0.5f};
+                if (way(top, top + up) >= 1) step = step + up;
+            }
+            if (Len(step) == 0) continue;
+            Pose p = Where(i);
+            p.t = p.t + step;
+            Put(i, p);
+        }
+        if (met) {
+            st[i].vel = {};
+            st[i].falling = true;
+        }
+        return met;
     }
 
     void Fall(int i, double dt) {
         State& s = st[i];
         F3 a, b;
         Bounds(i, a, b);
-        const F3 mid = (a + b) * 0.5f;
         s.vel.z -= 800 * float(dt);
         const float drop = std::max(0.f, -s.vel.z * float(dt));
-        const float room = floor({mid.x, mid.y, a.z + 2}, drop + 8);
+        // just outside the corners, or it would land on itself
+        float room = floor({(a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f, a.z - 0.5f}, drop + 8);
+        if (room >= 0) room += 2.5f;
+        for (int k = 0; k < 4; ++k)
+            if (const float r = floor({k & 1 ? b.x + 1 : a.x - 1, k & 2 ? b.y + 1 : a.y - 1, a.z + 6}, drop + 12);
+                r >= 0 && (room < 0 || r - 4 < room))
+                room = r - 4;
         Pose p = Where(i);
         F3 step = s.vel * float(dt);
+        const F3 mid = (a + b) * 0.5f, flat{step.x, step.y, 0};
+        if (Len(flat) > 0 && way(mid + Edge(i, Norm(flat)), mid + Edge(i, Norm(flat)) + flat) < 1) {
+            s.vel.x = s.vel.y = step.x = step.y = 0;
+        }
         if (s.vel.z <= 0 && room >= 0 && room - 2 <= drop) {
-            step.z = -std::max(0.f, room - 2);
+            step.z = 2 - room;
             s.vel = {};
             s.falling = false;
         }
@@ -1707,6 +1808,7 @@ private:
         if (ents[i].part >= 0 && st[i].shown) hit(i, true);
         Fire(i, "onbreak", who);
         const F3 at = Middle(i);
+        if (ents[i].part >= 0) Topple(i);
         const float boom = ents[i].Num(ents[i].brush ? "explodemagnitude" : "explodedamage"),
                     wide = ents[i].Num("exploderadius");
         Remove(i, false);
@@ -2075,19 +2177,10 @@ private:
             Harm(player, 5, 8);
         }
         if (b.carrying >= 0) {
-            State& s = st[b.carrying];
-            if (!s.alive)
-                b.carrying = -1;
-            else {
-                const F3 f = Norm({p.look.x, p.look.y, 0});
-                s.local = {};
-                s.grip.t = p.eye + p.look * 26 + F3{f.y, -f.x, 0} * 14 + F3{0, 0, -14};
-                s.grip.r = Axes({0, std::atan2(f.y, f.x) * 57.29578f, 0});
-                Mark(b.carrying);
-            }
+            if (st[b.carrying].alive) return Lift(player, dt);
+            b.carrying = -1;
         }
         if (!p.alive) {
-            if (b.carrying >= 0) Drop(player);
             b.aim = -1;
             return;
         }
@@ -2097,6 +2190,10 @@ private:
         if (b.aim >= 0 && st[b.aim].kind == Door && st[b.aim].locked)  // weld spots sit inside the door
             if (const int k = Ray(p, at + 40, [&](int i) { return st[i].kind == Hold && Usable(i); }); k >= 0)
                 b.aim = k;
+        if (p.use && b.aim < 0 && !busy(player)) {
+            const int k = Ray(p, 90, [&](int i) { return Liftable(i); }, 0, &at);
+            if (k >= 0 && way(p.eye, p.eye + p.look * std::max(0.f, at - 1)) >= 1) return Take(player, k);
+        }
         Use(player, dt);
         if (p.attack)
             if (const int t = Ray(p, p.reach, [&](int i) { return Breakable(i) || Hittable(i); }); t >= 0)
@@ -2121,16 +2218,34 @@ private:
         }
     }
 
-    void Drop(int player) {
+    // in front of their eyes, like the +use of source: use drops it, attack throws it
+    void Lift(int player, double dt) {
         Body& b = bodies[player];
+        const Player& p = b.p;
         const int i = b.carrying;
-        b.carrying = -1;
+        const bool toss = p.keys & ~b.was & kAttack;
+        b.was = p.keys;
+        b.aim = -1;
+        if (!p.alive || p.use || toss) return Drop(player, toss ? p.look * 400 : F3{});
+        const float turn = std::atan2(p.look.y, p.look.x) * 57.29578f, up = std::clamp(p.look.z, -0.966f, 0.966f);
+        const F3 flat = Norm({p.look.x, p.look.y, 0}) * std::sqrt(1 - up * up), dir{flat.x, flat.y, up}, mid = Middle(i);
+        const float want = 40 + Size(i) * 0.5f, free = way(p.eye, p.eye + dir * want);
+        const float room = want * free - (free < 1 ? Size(i) * 0.3f : 0);
+        if (room < Size(i) * 0.5f + 8) return Drop(player, {});
+        F3 step = p.eye + dir * room - mid;
+        step = step * std::min(1.f, 1000 * float(dt) / std::max(Len(step), 1.f));
         State& s = st[i];
-        const F3 f = Norm({b.p.look.x, b.p.look.y, 0});
-        s.carried = false;
-        s.grip.t = b.p.feet + f * 30 + F3{0, 0, 2 - S.parts[ents[i].part].lo.z};
-        s.fresh = true;
+        s.grip.r = (Pose{Axes({0, turn - b.turn, 0}), {}} * s.grip).r;
+        s.grip.t = s.grip.t + mid + step - Middle(i);  // it turns around its own middle
+        b.turn = turn;
         Mark(i);
+    }
+
+    void Drop(int player, F3 push) {
+        const int i = std::exchange(bodies[player].carrying, -1);
+        st[i].carried = false;
+        Loose(i, push);
+        act({.what = Act::Carry, .who = player});
         Fire(i, "onplayerdrop", Who(player));
         Fire(i, "onphysgundrop", Who(player));
     }
@@ -2142,10 +2257,13 @@ private:
         Fire(i, "onplayerpickup", me);
         Fire(i, "onphysgunpickup", me);
         Fire(i, "onplayeruse", me);
-        if (s.kind == Item && !s.wanted && give(player, ents[i].cls)) {
+        if (s.kind == Item && !s.wanted) {
+            give(player, ents[i].cls);
+            say("Picked up: " + Label(i));
             Remove(i, false);
             return;
         }
+        Topple(i);
         const Pose w = Where(i);
         s.parent = -1;
         s.grip = w;
@@ -2155,7 +2273,9 @@ private:
         Mark(i);
         b.carrying = i;
         b.aim = -1;
-        say("Picked up: " + Label(i));
+        b.was = b.p.keys;
+        b.turn = std::atan2(b.p.look.y, b.p.look.x) * 57.29578f;
+        act({.what = Act::Carry, .who = player, .a = 1});
     }
 
     float Length(int i) const {
@@ -2214,10 +2334,6 @@ private:
             }
         }
         if (!p.use) return;
-        if (b.carrying >= 0 && (b.aim < 0 || Pickable(b.aim))) {
-            Drop(player);
-            return;
-        }
         if (b.aim >= 0) Touch1(b.aim, player);
     }
 
@@ -3368,8 +3484,10 @@ private:
         } else if (c == "env_physexplosion" && in == "explode") {
             const F3 at = Where(i).t;
             const float r = std::max(64.f, e.Num("radius", 256));
+            const auto only = Low(e.Get("targetentityname"));
             for (size_t k = 0; k < st.size(); ++k)
-                if (st[k].alive && st[k].kind == Prop && ents[k].part >= 0 && Len(Middle(int(k)) - at) < r)
+                if (st[k].alive && st[k].kind == Prop && ents[k].part >= 0 && Len(Middle(int(k)) - at) < r &&
+                    (only.empty() || only == Low(ents[k].name)))
                     Loose(int(k), Norm(Middle(int(k)) - at) * std::min(400.f, e.Num("magnitude", 100)));
         } else if (c == "player_weaponstrip" && in.starts_with("strip"))
             act({.what = Act::Strip, .who = who <= kPlayer ? Num(who) : 0});
@@ -3383,7 +3501,7 @@ private:
     std::mt19937 rng_;
     std::multimap<std::string, int> byName_, byClass_;
     std::multimap<double, Event> queue_;
-    std::set<std::string> early_;
+    std::set<std::string> early_, tied_;  // tied_: hangs on a rope or hinge
     int caller_ = -1;
     std::map<std::pair<int, int>, int> fired_;
     std::vector<int> route_, copyOf_;

@@ -516,12 +516,16 @@ static void Fill(Shape& s, std::vector<src::Batch>& batches, src::Solid& solid, 
             ApplyMaterial(s.draw, k++, b.material);
         }
     s.solid = Wall(solid, s.ent < 0);
+
+    struct {
+        uint8_t channel, response;
+    } players{24, 0};
+
+    const src::Scene& scene = *g_world->scene;
+    if (const int e = scene.parts[s.part].entity; s.solid && e >= 0 && src::Game::Debris(scene.entities[e]))
+        Call(s.solid, "SetCollisionResponseToChannel", players);
     if ((s.clip = Wall(clip, s.ent < 0))) {  // zombies and bullets go through
-
-        struct {
-            uint8_t channel, response;
-        } players{24, 2};
-
+        players.response = 2;
         Call(s.clip, "SetCollisionResponseToAllChannels", uint8_t(0));
         Call(s.clip, "SetCollisionResponseToChannel", players);
     }
@@ -681,15 +685,17 @@ static void MoveShards(double dt) {
             s.vel.z -= 1500 * dt;
             const Vec3 to{s.pos.x + s.vel.x * dt, s.pos.y + s.vel.y * dt, s.pos.z + s.vel.z * dt};
             float t = 1;
-            if (Trace(s.pos, to, t)) {
-                if (s.vel.z < 0 && std::abs(s.vel.z) < 160) {
-                    s.rest = true;
-                    s.pos.z += 1.5;
-                }
+            if (Trace(s.pos, {to.x, to.y, s.pos.z}, t))
+                s.vel.x = s.vel.y = 0;
+            else
+                s.pos.x = to.x, s.pos.y = to.y;
+            if (Trace(s.pos, {s.pos.x, s.pos.y, to.z}, t)) {
+                s.pos.z += (to.z - s.pos.z) * t - std::copysign(1.0, s.vel.z);
+                s.rest = s.vel.z < 0 && s.vel.z > -160;
                 s.vel = {s.vel.x * 0.4, s.vel.y * 0.4, -s.vel.z * 0.3};
                 s.spin = {s.spin.x * 0.4, s.spin.y * 0.4, s.spin.z * 0.4};
             } else
-                s.pos = to;
+                s.pos.z = to.z;
             s.rot = {s.rot.x + s.spin.x * dt, s.rot.y + s.spin.y * dt, s.rot.z + s.spin.z * dt};
             Fn<void (*)(void*, const Vec3*, const Vec3*, bool, void*, uint8_t)>(off::SetWorldPose)(
                 s.mesh, &s.pos, &s.rot, false, nullptr, 1);
@@ -968,6 +974,12 @@ static bool Begin() {
                                                ("take\t" + std::to_string(ids[who]) + "\t" + cls).c_str());
             return r && *r == '1';
         };
+        w.game->busy = [](int who) {
+            const auto& ids = g_world->ids;
+            if (size_t(who) >= ids.size() || !ids[who]) return false;
+            const char* r = g_api->call_native(g_self, "source-maps.do", ("aimed\t" + std::to_string(ids[who])).c_str());
+            return r && *r == '1';
+        };
         w.game->box = [](int who, int ent) {
             const auto& ids = g_world->ids;
             if (size_t(who) >= ids.size() || !ids[who]) return false;
@@ -982,6 +994,11 @@ static bool Begin() {
         w.game->floor = [](F3 p, float far1) {
             float t;
             return Trace(ToWorld(p), ToWorld(p - F3{0, 0, far1}), t) ? t * far1 : -1.f;
+        };
+        w.game->way = [](F3 a, F3 b) {
+            float t;
+            Trace(ToWorld(a), ToWorld(b), t);
+            return t;
         };
         w.game->seen = [](F3 p) {
             for (auto& b : g_world->game->bodies)

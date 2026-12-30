@@ -640,8 +640,6 @@ private:
         int32_t water;
 
         int area() const { return place & 0x1ffff; }
-
-        bool sky() const { return place >> 17 & 1; }
     };
 
     struct Side {
@@ -1694,7 +1692,7 @@ private:
         return {0.05f, 0.05f, 0.05f};
     }
 
-    // end: the last open leaf
+    // end: the solid leaf it hits
     bool Open(F3 a, F3 b, int* end = nullptr) const {
         struct Seg {
             int node;
@@ -1707,8 +1705,10 @@ private:
             todo.pop_back();
             if (s.node < 0) {
                 const Leaf& l = leafs_.at(~s.node);
-                if (l.contents & 1) return false;
-                if (end) *end = ~s.node;
+                if (l.contents & 1) {
+                    if (end) *end = ~s.node;
+                    return false;
+                }
                 continue;
             }
             const Node& n = nodes_.at(s.node);
@@ -1727,6 +1727,18 @@ private:
             todo.push_back({n.kids[da < 0], s.a, m});
         }
         return true;
+    }
+
+    bool SkyWall(int leaf) const {
+        const Leaf& l = leafs_[leaf];
+        for (uint32_t k = 0; k < l.brushes; ++k) {
+            const Brush& br = brushes_.at(leafBrushes_.at(l.firstBrush + size_t(k)));
+            for (int s = 0; s < br.sides; ++s)
+                if (const int t = sides_.at(size_t(br.first) + s).texinfo;
+                    t >= 0 && t < int(tex_.size()) && (tex_[t].flags & 6))
+                    return true;
+        }
+        return false;
     }
 
     // cs:go's compiler puts a shadow offset after the direction (version 1), and so does strata's (2)
@@ -1759,8 +1771,8 @@ private:
             if (w.type == 3) {
                 int end = -1;
                 Open(at, at - w.normal * 40000, &end);
-                if (end < 0 || !leafs_[end].sky()) continue;
-                sum = sum + w.color * 0.5f;
+                if (end < 0 || !SkyWall(end)) continue;
+                sum = sum + w.color * 0.25f;
                 continue;
             }
             const float facing = -Dot(d, w.normal);
@@ -1775,7 +1787,7 @@ private:
                                             : facing * (facing - w.stop2) / std::max(1e-3f, w.stop - w.stop2);
             }
             if (w.radius > 0 && dist > w.radius) continue;
-            const F3 c = w.color * (k * 0.6f);
+            const F3 c = w.color * (k * 0.3f);
             if (std::max({c.x, c.y, c.z}) < 0.003f || !std::isfinite(c.x + c.y + c.z) || !Open(at, at + d * (dist - 2)))
                 continue;
             sum = sum + c;
