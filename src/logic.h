@@ -92,7 +92,9 @@ public:
         F3 push, shove;  // units a second, units
         float speed = 1, zone = 1, gravity = 1;
         bool god = false, noFall = false, frozen = false, out = false;
-        int carrying = -1, aim = -1, ui = -1;
+        int carrying = -1, aim = -1, ui = -1, box = -1;
+        size_t had = 0;       // goods they were last shown
+        double shut = -1;
         unsigned was = 0;
         double burn = 0, burnt = 0;
     };
@@ -101,6 +103,7 @@ public:
     std::function<void(const Act&)> act = [](auto&) {};
     std::function<void(int, bool)> hit = [](int, bool) {};                                 // entity, broken
     std::function<bool(int, const std::string&)> give = [](int, auto&) { return false; };  // player, class
+    std::function<bool(int, int)> box = [](int, int) { return false; };  // player, open box or -1. false: nothing to list
     std::function<float(F3, float)> floor = [](F3, float) { return -1.f; };                // free way down, -1 none
     std::function<bool(F3)> seen = [](F3) { return false; };
     bool npcs = false;   // whether Act::Npc does anything
@@ -174,6 +177,12 @@ public:
         if (!route_.empty()) Begin(route_[0]);
     }
 
+    void Pick(int player, const std::string& what) {  // empty closes
+        if (size_t(player) >= bodies.size() || bodies[player].box < 0 || !bodies[player].p.alive) return;
+        if (what.empty()) return Shut(player);
+        Take(player, bodies[player].box, what);
+    }
+
     void Tick(double dt, const Player& p) { Tick(dt, std::vector<Player>{p}); }
 
     void Tick(double dt, const std::vector<Player>& all) {
@@ -207,6 +216,7 @@ public:
         for (int k : loose_) st[k].fresh = st[k].falling;
         Settle();
         for (size_t k = 0; k < bodies.size(); ++k) Hands(int(k), dt);
+        Boxes();
         if (restartAt_ > 0 && now >= restartAt_) {
             restartAt_ = 0;
             act({Act::Restart});
@@ -269,7 +279,7 @@ public:
             const int done = s.user == Who(player) ? std::clamp(int(100 * s.held / Length(b.aim)), 0, 100) : 0;
             return "|H" + std::to_string(done) + "|" + Job(b.aim);
         }
-        if (c == "item_inventory_box") return "Supplies|E|Take";
+        if (c == "item_inventory_box") return "Supplies|E|Open";
         if (c == "nmrih_health_station") return "Health station|E|Heal";
         if (s.kind == Item || Pickable(b.aim)) return Label(b.aim) + "|E|Pick up";
         const std::string title = s.kind == Door ? "Door" : s.kind == Wheel ? "Wheel" : "";
@@ -2217,13 +2227,16 @@ private:
         State& s = st[i];
         const std::string c = ents[i].cls;
         if (c == "item_inventory_box" || c == "nmrih_safezone_supply") {
+            Body& b = bodies[player];
+            if (b.box >= 0 || now - b.shut < 0.5) return Shut(player);
             if (!s.ran) Fire(i, "onopen", me);
             s.ran = true;
             if (s.goods.empty()) return;
-            const std::string what = s.goods.front();
-            s.goods.erase(s.goods.begin());
-            Fire(i, "onplayertakeitem", me);
-            give(player, what);
+            if (box(player, i)) {
+                b.box = i;
+                b.had = s.goods.size();
+            } else
+                Take(player, i, s.goods.front());
             return;
         }
         if (c == "nmrih_health_station") {
@@ -2243,6 +2256,37 @@ private:
             Take(player, i);
         else
             Fire(i, "onplayeruse", me);
+    }
+
+    void Take(int player, int i, std::string what) {
+        auto& g = st[i].goods;
+        const auto it = std::find(g.begin(), g.end(), what);
+        if (it == g.end()) return;
+        g.erase(it);
+        Fire(i, "onplayertakeitem", Who(player));
+        give(player, what);
+    }
+
+    void Shut(int player) {
+        Body& b = bodies[player];
+        if (b.box < 0) return;
+        b.box = -1;
+        b.shut = now;
+        box(player, -1);
+    }
+
+    void Boxes() {
+        for (size_t k = 0; k < bodies.size(); ++k) {
+            Body& b = bodies[k];
+            if (b.box < 0) continue;
+            const State& s = st[b.box];
+            if (!b.p.alive || !s.alive || s.goods.empty() || Len(Where(b.box).t - b.p.feet) > 190)
+                Shut(int(k));
+            else if (s.goods.size() != b.had) {
+                b.had = s.goods.size();
+                if (!box(int(k), b.box)) Shut(int(k));
+            }
+        }
     }
 
     // game_ui: the map reads the player's keys. false once they left

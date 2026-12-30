@@ -165,6 +165,7 @@ struct Guest {
 };
 
 static std::map<int, Guest> g_guests;
+static std::vector<std::pair<int, std::string>> g_picks;
 
 static struct {
     std::string asked;
@@ -959,6 +960,17 @@ static bool Begin() {
                                                ("give\t" + std::to_string(ids[who]) + "\t" + cls).c_str());
             return r && *r == '1';
         };
+        w.game->box = [](int who, int ent) {
+            const auto& ids = g_world->ids;
+            if (size_t(who) >= ids.size() || !ids[who]) return false;
+            std::string t = "box\t" + std::to_string(ids[who]);
+            if (ent >= 0) {
+                t += g_world->game->ents[ent].Num("uncategorized") ? "\t1" : "\t0";
+                for (auto& g : g_world->game->st[ent].goods) t += "\t" + g;
+            }
+            const char* r = g_api->call_native(g_self, "source-maps.do", t.c_str());
+            return r && *r == '1';
+        };
         w.game->floor = [](F3 p, float far1) {
             float t;
             return Trace(ToWorld(p), ToWorld(p - F3{0, 0, far1}), t) ? t * far1 : -1.f;
@@ -1244,6 +1256,9 @@ static void Run(double dt, const src::Player& me) {
             p.kind = shot ? 2 : 128;
         }
     }
+    for (auto& [id, what] : std::exchange(g_picks, {}))
+        for (size_t k = 0; k < w.ids.size(); ++k)
+            if (w.ids[k] == id) w.game->Pick(int(k), what);
     w.game->Tick(dt, players);
     Forces(*w.game, w.ids, all);
     MoveParts();
@@ -1618,6 +1633,12 @@ static const char* NativeLoad(const char*, const char* name) {
     return !g_api->joined() && g_api->world() && !g_load && OpenNamed(name) ? "1" : nullptr;
 }
 
+static const char* NativePick(const char*, const char* text) {  // player, class or nothing to close
+    char* end;
+    const int id = strtol(text, &end, 10);
+    if (g_picks.size() < 64) g_picks.emplace_back(id, *end == ' ' ? end + 1 : "");
+    return "1";
+}
 static const char* NativeKey(const char*, const char* text) {  // player, key, 1 or 0: from the server script
     int id = 0, down = 0;
     char key[32]{};
@@ -1867,6 +1888,7 @@ bool Event(int event, intptr_t arg) {
             g_api->add_native(g_self, "source-maps.list", NativeList);
             g_api->add_native(g_self, "source-maps.load", NativeLoad);
             g_api->add_native(g_self, "source-maps.key", NativeKey);
+            g_api->add_native(g_self, "source-maps.pick", NativePick);
             Offer();
             return false;
         case UC_MODS:
