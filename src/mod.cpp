@@ -961,6 +961,13 @@ static bool Begin() {
                                                ("give\t" + std::to_string(ids[who]) + "\t" + cls).c_str());
             return r && *r == '1';
         };
+        w.game->take = [](int who, const std::string& cls) {
+            const auto& ids = g_world->ids;
+            if (size_t(who) >= ids.size() || !ids[who]) return false;
+            const char* r = g_api->call_native(g_self, "source-maps.do",
+                                               ("take\t" + std::to_string(ids[who]) + "\t" + cls).c_str());
+            return r && *r == '1';
+        };
         w.game->box = [](int who, int ent) {
             const auto& ids = g_world->ids;
             if (size_t(who) >= ids.size() || !ids[who]) return false;

@@ -103,6 +103,7 @@ public:
     std::function<void(const Act&)> act = [](auto&) {};
     std::function<void(int, bool)> hit = [](int, bool) {};                                 // entity, broken
     std::function<bool(int, const std::string&)> give = [](int, auto&) { return false; };  // player, class
+    std::function<bool(int, const std::string&)> take = [](int, auto&) { return false; };  // same, out of a box
     std::function<bool(int, int)> box = [](int, int) { return false; };  // player, open box or -1. false: nothing to list
     std::function<float(F3, float)> floor = [](F3, float) { return -1.f; };                // free way down, -1 none
     std::function<bool(F3)> seen = [](F3) { return false; };
@@ -2261,10 +2262,9 @@ private:
     void Take(int player, int i, std::string what) {
         auto& g = st[i].goods;
         const auto it = std::find(g.begin(), g.end(), what);
-        if (it == g.end()) return;
+        if (it == g.end() || !take(player, what)) return;
         g.erase(it);
         Fire(i, "onplayertakeitem", Who(player));
-        give(player, what);
     }
 
     void Shut(int player) {

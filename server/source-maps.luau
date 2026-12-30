@@ -354,6 +354,16 @@ function verbs.give(a)
     return p and n and p:Give(n) and "1" or nil
 end
 
+-- like give, but it stays in the box if there's no room
+function verbs.take(a)
+    local p, n = who(a[1]), name(a[2], 1)
+    local i = p and n and SpawnItem(n, p:GetOrigin())
+    if not i then return end
+    if i:Fits(p) then return i:GiveTo(p) and "1" or nil end
+    i:Remove()
+    p:Print("No room for that")
+end
+
 local function kind(class)
     if string.find(class, "^item") then return 2 end
     return if string.find(class, "^ammo") then 3 else 1
