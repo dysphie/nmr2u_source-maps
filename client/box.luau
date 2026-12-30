@@ -70,7 +70,7 @@ local function Open(text)
     if not s then
         local screen = GetScreenSize()
         s = { wide = if screen.y > 0 then 1080 * screen.x / screen.y else 1920, y = 540, from = 0, flip = "y",
-            held = true, key = IsKeyDown("E") }
+            held = true, key = true, born = GetTime() }
         s.x = s.wide / 2
         Input(false)
         Share("source-maps.box", "1")
@@ -153,7 +153,7 @@ On("frame", function()
     if not s then return end
     local p = GetLocalPlayer()
     if not p or not p:IsAlive() then return Close() end
-    local key = IsKeyDown("E")
+    local key = IsKeyDown("E") or GetTime() - s.born < 0.3
     if key and not s.key then
         SendToServer("pick")
         return Close()

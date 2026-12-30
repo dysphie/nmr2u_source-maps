@@ -925,7 +925,8 @@ static bool Begin() {
     // themselves
     w.shared = joined ? g_follow.shared : g_loadedNmo || std::any_of(s.entities.begin(), s.entities.end(), [](auto& e) {
                                               return e.cls.starts_with("npc_nmrih") || e.cls.starts_with("overlord_") ||
-                                                     e.cls == "func_zombie_spawn" || e.cls == "nmrih_game_state";
+                                                     e.cls == "func_zombie_spawn" || e.cls == "nmrih_game_state" ||
+                                                     e.cls == "item_inventory_box";
                                           });
     w.textures.resize(s.textures.size());
     w.pages.resize(s.pages.size());
