@@ -58,7 +58,7 @@ enum class Look { Opaque, Mask, Blend };
 struct Material {
     int texture = -1, page = -1, shine = -1;  // shine: a texture lit already, over the base one
     Look look = Look::Opaque;
-    bool twoSided = false;
+    bool twoSided = false, water = false;
     float tint[3] = {1, 1, 1}, alpha = 1, glow[3] = {0, 0, 0};
 };  // glow multiplies the page (baked light) or the texture itself
 
@@ -82,6 +82,7 @@ struct Plane {
 struct Part {
     int entity = -1;
     bool sky = false;
+    std::vector<uint64_t> in;  // the clusters it touches, a bit each
     std::vector<Batch> batches;
     Solid solid, clip;                      // clip: only stops players
     std::vector<std::vector<Plane>> hulls;  // of brush models, in source units
@@ -133,6 +134,11 @@ struct Scene {
     std::map<std::string, std::vector<Bytes>> sounds;  // "wood break", "glass hit", ... as .wav
     std::map<std::string, std::vector<Bytes>> files;   // the map's sounds, by the name its entities use
     std::function<F3(F3)> lightAt;  // for things that move through the map
+    std::function<int(F3)> clusterAt;  // -1 in a wall
+    std::function<void(F3, F3, std::vector<uint64_t>&)> clustersIn;
+    std::vector<std::vector<uint64_t>> sees;  // by cluster: what can be seen from it
+    F3 skyCam;                                // the little sky room is seen from here
+    float skyScale = 16;
     std::vector<Part> parts;
     std::vector<Entity> entities;
     std::vector<Ladder> ladders;
@@ -142,7 +148,17 @@ struct Scene {
     int faces = 0, props = 0, missing = 0;
 
     Vec3 P(F3 v) const { return {v.x * scale, -v.y * scale, v.z * scale}; }
+
+    bool Sees(int from, const std::vector<uint64_t>& to) const {
+        if (from < 0 || from >= int(sees.size()) || to.empty()) return true;
+        for (size_t i = 0; i < to.size(); ++i)
+            if (sees[from][i] & to[i]) return true;
+        return false;
+    }
 };
+
+// the sky goes this much further away and gets this much bigger, so it stays behind the map
+constexpr float kFar = 8;
 
 // pages hold light divided by the range of their group. dark faces get their own pages, which keeps their detail
 constexpr float kRange[] = {2, 0.8f, 0.32f, 0.13f, 0.05f};
@@ -558,6 +574,11 @@ public:
                 return F3{};
             }
         };
+        s.clusterAt = [l](F3 p) {
+            const int i = l->LeafAt(p);
+            return i >= 0 && i < int(l->leafs_.size()) ? l->leafs_[i].cluster : -1;
+        };
+        s.clustersIn = [l](F3 lo, F3 hi, std::vector<uint64_t>& out) { l->ClustersIn(lo, hi, out); };
         return s;
     }
 
@@ -861,6 +882,74 @@ private:
         return skyArea_ > 0 && l >= 0 && l < int(leafs_.size()) && leafs_[l].area() == skyArea_;
     }
 
+    void Mark(int cluster, std::vector<uint64_t>& out) const {
+        if (cluster < 0 || cluster >= int(S.sees.size())) return;
+        out.resize(S.sees[0].size());
+        out[cluster >> 6] |= 1ull << (cluster & 63);
+    }
+
+    float WaterDepth(const std::vector<F3>& poly, F3 mid, float most) const {
+        float deep = 0;
+        for (size_t i = 0; i <= poly.size(); ++i) {
+            const F3 at = i < poly.size() ? mid + (poly[i] - mid) * 0.9f : mid;
+            float d = 2;
+            for (int l; d < most; d += 4)
+                if (l = LeafAt(at - F3{0, 0, d}); l < 0 || l >= int(leafs_.size()) || !(leafs_[l].contents & 0x30)) break;
+            deep = std::max(deep, d);
+        }
+        return std::min(deep, most);
+    }
+
+    void ClustersIn(F3 lo, F3 hi, std::vector<uint64_t>& out) const {
+        const F3 mid = (lo + hi) * 0.5f, half = (hi - lo) * 0.5f;
+        std::vector<int> todo{models_[0].head};
+        for (int g = 0; !todo.empty() && g < 1 << 20; ++g) {
+            const int i = todo.back();
+            todo.pop_back();
+            if (i < 0) {
+                if (~i < int(leafs_.size())) Mark(leafs_[~i].cluster, out);
+                continue;
+            }
+            const Node& n = nodes_.at(i);
+            const BPlane& q = planes_.at(n.plane);
+            const float d = Dot(mid, q.n) - q.d,
+                        e = std::abs(q.n.x) * half.x + std::abs(q.n.y) * half.y + std::abs(q.n.z) * half.z + 1;
+            if (d > -e) todo.push_back(n.kids[0]);
+            if (d < e) todo.push_back(n.kids[1]);
+        }
+    }
+
+    // the map's own list of what can be seen from where. sky brushes block it too
+    void Sight() {
+        const auto lump = Lump(4);
+        const View v(lump);
+        if (lump.size() < 4) return;
+        const int n = v.at<int32_t>(0);
+        if (n <= 0 || n > 65536) return;
+        std::vector<std::vector<uint64_t>> sees(n, std::vector<uint64_t>((n + 63) / 64));
+        for (int c = 0; c < n; ++c) {
+            size_t o = v.at<int32_t>(4 + 8 * size_t(c));
+            for (int b = 0; b < n;) {
+                const uint64_t bits = v.at<uint8_t>(o++);
+                if (!bits) {
+                    const int skip = v.at<uint8_t>(o++);
+                    if (!skip) return;
+                    b += 8 * skip;
+                    continue;
+                }
+                sees[c][b >> 6] |= bits << (b & 63);
+                b += 8;
+            }
+        }
+        S.sees = std::move(sees);
+        faceIn_.resize(faces_.size());
+        for (auto& l : leafs_)
+            if (l.cluster >= 0)
+                for (uint32_t k = 0; k < l.faces; ++k)
+                    if (const uint32_t f = leafFaces_.at(l.firstFace + size_t(k)); f < faceIn_.size())
+                        faceIn_[f].push_back(l.cluster);
+    }
+
     // the small model of the surroundings, blown up to its real size around the map
     F3 Sky(F3 p) const { return (p - skyCam_) * skyScale_; }
 
@@ -986,7 +1075,7 @@ private:
                 lo = {std::min(lo.x, p.lo.x), std::min(lo.y, p.lo.y), std::min(lo.z, p.lo.z)};
                 hi = {std::max(hi.x, p.hi.x), std::max(hi.y, p.hi.y), std::max(hi.z, p.hi.z)};
             }
-        const float R = std::clamp(Len(hi - lo) * 1.1f, 8000.f, 400000.f);
+        const float R = std::clamp(Len(hi - lo) * 1.1f, 8000.f, 400000.f) * kFar;
         static const char* suffix[6] = {"rt", "lf", "bk", "ft", "up", "dn"};
         static const int axis[6][3] = {{3, -1, 2}, {-3, 1, 2}, {1, 3, 2}, {-1, -3, 2}, {-2, -1, 3}, {2, -1, -3}};
         Part box;
@@ -1092,6 +1181,11 @@ private:
             for (auto& l : leafs_)
                 if (l.area() == skyArea_)
                     for (uint32_t k = 0; k < l.faces; ++k) skyFaces_.insert(leafFaces_.at(l.firstFace + size_t(k)));
+        S.skyCam = skyCam_;
+        S.skyScale = skyScale_;
+        try {
+            Sight();
+        } catch (const std::exception&) {}
     }
 
     int TextureId(const std::string& n) {
@@ -1216,7 +1310,7 @@ private:
 
     int MaterialId(const Material& m) {
         std::string k(reinterpret_cast<const char*>(&m.texture), 8);
-        k += char(int(m.look) * 2 + m.twoSided);
+        k += char(int(m.look) * 4 + m.twoSided * 2 + m.water);
         k.append(reinterpret_cast<const char*>(&m.shine), 4);
         for (float f : {m.tint[0], m.tint[1], m.tint[2], m.alpha, m.glow[0], m.glow[1], m.glow[2]})
             k.append(reinterpret_cast<const char*>(&f), 4);
@@ -1229,7 +1323,8 @@ private:
         Material m;
         m.texture = TextureId(second && !v.base2.empty() ? v.base2 : v.base);
         m.look = v.mask ? Look::Mask : v.blend ? Look::Blend : Look::Opaque;
-        m.twoSided = v.twoSided || v.water;
+        m.twoSided = v.twoSided;  // water has a face of its own for each side
+        m.water = v.water && !v.beneath;
         std::copy_n(v.tint, 3, m.tint);
         m.alpha = v.alpha;
         if (m.texture < 0 && !v.water)
@@ -1245,8 +1340,9 @@ private:
     }
 
     int CellPart(F3 at) {
-        const std::array<int, 3> c{int(std::floor(at.x / 2048)), int(std::floor(at.y / 2048)),
-                                   int(std::floor(at.z / 2048))};
+        constexpr float size = 1024;
+        const std::array<int, 3> c{int(std::floor(at.x / size)), int(std::floor(at.y / size)),
+                                   int(std::floor(at.z / size))};
         const auto [it, fresh] = cells_.try_emplace(c, int(S.parts.size()));
         if (fresh) S.parts.emplace_back();
         return it->second;
@@ -1409,6 +1505,17 @@ private:
                 }
                 for (int i = 2; i < int(poly.size()); ++i) tris.push_back({0, i - 1, i});
             }
+            if (!sky && entity < 0 && !S.sees.empty()) {
+                for (int c : faceIn_[fi]) Mark(c, P.in);
+                if (faceIn_[fi].empty()) {
+                    F3 lo = pts[0], hi = lo;
+                    for (F3 p : pts) {
+                        lo = {std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
+                        hi = {std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
+                    }
+                    ClustersIn(lo, hi, P.in);
+                }
+            }
             // near zero, large offsets lose precision
             const float ou = std::floor(tuv[0].u), ov = std::floor(tuv[0].v);
             const int id = MaterialId(mat);
@@ -1422,6 +1529,21 @@ private:
                 Grow(P, put(pts[i]));
             }
             for (auto& t : tris) Tri(bt.pos, bt.tris, first + t[0], first + t[1], first + t[2], n);
+            if (mat.water && entity < 0 && n.z > 0.7f) {  // many lakes have no bottom, their murk hid it
+                Material mud;
+                std::copy_n(mat.tint, 3, mud.tint);
+                Batch& low = BatchFor(P, MaterialId(mud));
+                const F3 down{0, 0, WaterDepth(poly, mid, vmt.murk) + 4};
+                const int from = int(low.pos.size());
+                for (size_t i = 0; i < pts.size(); ++i) {
+                    low.pos.push_back(S.P(put(pts[i] - down)));
+                    low.normal.push_back({n.x, -n.y, n.z});
+                    low.uv.push_back({});
+                    low.uv2.push_back({});
+                    Grow(P, put(pts[i] - down));
+                }
+                for (auto& t : tris) Tri(low.pos, low.tris, from + t[0], from + t[1], from + t[2], n);
+            }
             if (lit) {
                 bk.batch = int(&bt - P.batches.data());
                 bk.corner0 = first;
@@ -1791,7 +1913,19 @@ private:
                     continue;
                 }
                 const int solid = v.at<uint8_t>(o + 30);
-                AddModel(*m, v.at<int32_t>(o + 32), S.parts[CellPart(org)], ax, org, 1, light, solid != 0, solid == 2);
+                Part& p = S.parts[CellPart(org)];
+                std::vector<size_t> had;
+                for (auto& b : p.batches) had.push_back(b.pos.size());
+                AddModel(*m, v.at<int32_t>(o + 32), p, ax, org, 1, light, solid != 0, solid == 2);
+                F3 lo = org, hi = org;
+                for (size_t z = 0; z < p.batches.size(); ++z)
+                    for (size_t q = z < had.size() ? had[z] : 0; q < p.batches[z].pos.size(); ++q) {
+                        const Vec3& at = p.batches[z].pos[q];
+                        const F3 u{float(at.x / S.scale), float(-at.y / S.scale), float(at.z / S.scale)};
+                        lo = {std::min(lo.x, u.x), std::min(lo.y, u.y), std::min(lo.z, u.z)};
+                        hi = {std::max(hi.x, u.x), std::max(hi.y, u.y), std::max(hi.z, u.z)};
+                    }
+                if (!S.sees.empty()) ClustersIn(lo, hi, p.in);
                 ++S.props;
             }
             return;
@@ -1812,6 +1946,7 @@ private:
                 const BModel& bm = models_[id];
                 p.lo = bm.lo;
                 p.hi = bm.hi;
+                p.sky = InSky(e.origin + (bm.lo + bm.hi) * 0.5f);
                 Hulls(id, p);
                 e.part = int(S.parts.size());
                 S.parts.push_back(p);
@@ -1830,7 +1965,7 @@ private:
                     c == "func_hostage_rescue" || c.starts_with("env_") || c == "func_precipitation";
                 if (volume) continue;
                 DrawModel(id, int(i));
-                if (c != "func_illusionary" && !(c == "func_brush" && e.Num("solidity") == 1))
+                if (!S.parts[e.part].sky && c != "func_illusionary" && !(c == "func_brush" && e.Num("solidity") == 1))
                     SolidModel(id, S.parts[e.part], int(i));
                 continue;
             }
@@ -1850,12 +1985,11 @@ private:
             const Model* md = GetModel(m);
             if (!md) continue;
             const bool sky = InSky(e.origin);
-            if (sky && !e.Get("parentname").empty()) continue;
-            const float size = std::clamp(e.Num("modelscale", 1), 0.05f, 20.f) * (sky ? skyScale_ : 1);
+            p.sky = sky;
+            const float size = std::clamp(e.Num("modelscale", 1), 0.05f, 20.f);
             const int solid = int(e.Num("solid", 6));
             AddModel(*md, int(e.Num("skin")), p, Axes({}), {}, size, PropLight(*md, Axes(e.angles), e.origin),
                      prop && solid != 0 && !sky, solid == 2);
-            if (sky) e.origin = Sky(e.origin);
             if (prop && !sky) {
                 e.health = e.Num("health");
                 if (e.health <= 0 && c.starts_with("prop_physics")) e.health = PropHealth(*md);
@@ -2145,6 +2279,7 @@ private:
     std::vector<Vmt> vmts_;
     std::unordered_map<std::string, int> texIds_, matIds_;
     std::map<std::array<int, 3>, int> cells_;
+    std::vector<std::vector<int>> faceIn_;  // clusters
     std::unordered_map<std::string, std::optional<Model>> modelCache_;
     std::unordered_map<std::string, Vmt> vmtCache_;
     std::unordered_map<std::string, std::optional<Shine>> shines_;

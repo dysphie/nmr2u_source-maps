@@ -743,7 +743,8 @@ struct Vmt {
     std::string shader, base, base2;
     float tint[3] = {1, 1, 1};
     float alpha = 1;
-    bool mask = false, blend = false, glow = false, twoSided = false, water = false, hidden = false;
+    bool mask = false, blend = false, glow = false, twoSided = false, water = false, beneath = false, hidden = false;
+    float murk = 512;  // how far you can see into the water
     bool self = false;  // by the texture's alpha, or selfMask
     std::string selfMask;
     float selfTint[3] = {1, 1, 1};
@@ -807,9 +808,11 @@ inline Vmt LoadVmt(const Files& fs, const std::string& name) {
                on("$no_draw") || m.shader == "sky";
     if (m.water) {
         m.base.clear();
+        m.beneath = get("$abovewater") == "0";
         m.blend = true;
         m.alpha = 0.75f;
         float f[3];
+        if (Numbers(get("$fogend"), f, 1) && f[0] > 0) m.murk = std::max(f[0], 16.f);
         const std::string c = get("$fogcolor");
         if (Numbers(c, f, 3))
             for (int i = 0; i < 3; ++i) m.tint[i] = std::clamp(f[i] / (c[0] == '{' ? 255.f : 1.f), 0.02f, 1.f);

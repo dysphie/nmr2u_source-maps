@@ -102,6 +102,10 @@ static std::wstring g_loadName;
 struct Shape {
     void *draw = nullptr, *solid = nullptr, *clip = nullptr;
     bool shown = true, blocks = true, moving = false;
+    bool sky = false, away = false;  // away: can't be seen from here
+    double seenAt = 0;
+    std::vector<uint64_t> in;
+    Vec3 inAt{1e30, 0, 0};
     int part = -1, ent = -1;
     Vec3 pos{}, rot{}, to{}, toRot{};  // to: where the host says it is
 };
@@ -142,6 +146,8 @@ struct World {
     F3 glow{-1, 0, 0};
     double glowAt = 0;  // lights the player and their weapon like the map around them
     size_t next = 0;
+    int cluster = -1;
+    double clusterAt = 0, sightAt = 0;
     bool ready = false;
     double startedAt = 0;
 };
@@ -377,10 +383,7 @@ static void Light(void* mid, const src::Material& m) {
     SetNumber(mid, "EmissiveStrength", b);
 }
 
-static void* BaseMaterial(const src::Material& m) {
-    static const wchar_t* kind[] = {L"Opaque", L"Mask", L"Blend"};
-    const std::wstring n = std::wstring(L"MI_Default_") + kind[int(m.look)] + (m.twoSided ? L"_DS" : L""),
-                       path = L"/InterchangeAssets/gltf/MaterialInstances/" + n + L"." + n;
+static void* LoadMaterial(const std::wstring& path) {
     void* cls = Fn<void* (*)()>(off::MaterialClass)();
     const int depth = At<int>(cls, off::ClassDepth);
     if (depth > 0)
@@ -388,12 +391,16 @@ static void* BaseMaterial(const src::Material& m) {
               off::ClassChain;  // UMaterialInterface, the parent of UMaterial
     void* r = Fn<void* (*)(void*, void*, const wchar_t*, const wchar_t*, uint32_t, void*, bool, void*)>(
         off::StaticLoadObject)(cls, nullptr, path.c_str(), nullptr, 0, nullptr, true, nullptr);
-    if (!r) {
-        static bool said;
-        if (!said) Log("material missing: %ls", n.c_str());
-        said = true;
-    }
+    static bool said;
+    if (!r && !said) Log("material missing: %ls", path.c_str());
+    said |= !r;
     return r;
+}
+
+static void* BaseMaterial(const src::Material& m) {
+    static const wchar_t* kind[] = {L"Opaque", L"Mask", L"Blend"};
+    const std::wstring n = std::wstring(L"MI_Default_") + kind[int(m.look)] + (m.twoSided ? L"_DS" : L"");
+    return LoadMaterial(L"/InterchangeAssets/gltf/MaterialInstances/" + n + L"." + n);
 }
 
 static void ApplyMaterial(void* comp, int section, int id) {
@@ -403,6 +410,14 @@ static void ApplyMaterial(void* comp, int section, int id) {
         return;
     }
     const src::Material& m = w.scene->materials[id];
+    if (m.water && std::max({m.tint[0], m.tint[1], m.tint[2]}) < 0.5f) {  // acid and such keep their colour
+        void* water = LoadMaterial(L"/Game/Environments/Materials/Water/MI_WaterSmallBody_Dirty.MI_WaterSmallBody_Dirty");
+        if (water) {
+            w.mids[id] = water;
+            Virt<void (*)(void*, int, void*)>(comp, off::VtSetMaterial)(comp, section, water);
+            return;
+        }
+    }
     void* base = BaseMaterial(m);
     void* mid =
         base ? Virt<void* (*)(void*, int, void*, uint64_t)>(comp, off::VtCreateMid)(comp, section, base, 0) : nullptr;
@@ -455,10 +470,10 @@ static void Show(Shape& s, Vec3 pos, Vec3 rot, bool shown, bool blocks) {
     s.pos = pos;
     s.rot = rot;
     for (void* c : {s.draw, s.solid, s.clip})
-        if (c && (shown || blocks || s.shown))
+        if (c && !s.sky && (shown || blocks || s.shown))
             Fn<void (*)(void*, const Vec3*, const Vec3*, bool, void*, uint8_t)>(off::SetWorldPose)(c, &pos, &rot, false,
                                                                                                    nullptr, 1);
-    if (s.draw && shown != s.shown) Fn<void (*)(void*, bool, bool)>(off::SetVisibility)(s.draw, shown, false);
+    if (s.draw && !s.away && shown != s.shown) Fn<void (*)(void*, bool, bool)>(off::SetVisibility)(s.draw, shown, false);
     s.shown = shown;
     for (void* c : {s.solid, s.clip})
         if (c && blocks != s.blocks) Virt<void (*)(void*, uint8_t)>(c, off::VtSetCollisionEnabled)(c, blocks ? 3 : 0);
@@ -469,7 +484,7 @@ static void Place(Shape& s) {
     World& w = *g_world;
     const src::Pose at = w.game->Where(s.ent);
     const src::Angles3 a = src::ToAngles(at);
-    const Vec3 q = w.scene->P(at.t);
+    const Vec3 q = w.scene->P(s.sky ? (at.t - w.scene->skyCam) * w.scene->skyScale : at.t);
     Show(s, {w.origin.x + q.x, w.origin.y + q.y, w.origin.z + q.z}, {-a.pitch, -a.yaw, a.roll}, w.game->Visible(s.ent),
          w.game->SolidNow(s.ent));
 }
@@ -493,6 +508,7 @@ static void* Wall(src::Solid& from, bool still) {
 }
 
 static void Fill(Shape& s, std::vector<src::Batch>& batches, src::Solid& solid, src::Solid& clip) {
+    s.away = false;
     if (!batches.empty() && (s.draw = AddMesh()))
         for (int k = 0; auto& b : batches) {
             Section(s.draw, k, b.pos, b.normal, b.uv, b.uv2, b.tris, false);
@@ -518,7 +534,14 @@ static void BuildPart(size_t i) {
     s.ent = p.entity;
     if (p.entity >= 0) w.shapeOf[p.entity] = int(i);
     Fill(s, p.batches, p.solid, p.clip);
-    if (p.sky && s.draw) Fn<void (*)(void*, bool)>(off::SetCastShadow)(s.draw, false);
+    if (p.sky && s.draw) {
+        Fn<void (*)(void*, bool)>(off::SetCastShadow)(s.draw, false);
+        if (int(i) != w.scene->skyBox) {
+            s.sky = true;
+            const double k = src::kFar * (s.ent < 0 ? 1 : w.scene->skyScale);
+            Call(s.draw, "SetWorldScale3D", Vec3{k, k, k});
+        }
+    }
     if (p.entity >= 0) {
         const src::Entity& e = w.scene->entities[p.entity];
         const bool breaks = e.cls.starts_with("func_breakable") ||
@@ -1241,6 +1264,63 @@ static void Run(double dt, const src::Player& me) {
     if (w.again) Again();
 }
 
+static Vec3 Camera(Vec3 other) {
+    void* pc = At<void*>(g_char, off::PawnController);
+    void* f = pc ? Fn<void* (*)(void*, uint64_t)>(off::FindFunction)(pc, Name("GetPlayerViewPoint")) : nullptr;
+    if (!f) return other;
+
+    struct {
+        Vec3 at, turn;
+    } v{other, {}};
+
+    Virt<void (*)(void*, void*, void*)>(pc, off::VtProcessEvent)(pc, f, &v);
+    return v.at;
+}
+
+// keeps the sky behind everything and hides what the map says you can't see from here
+static void Sight(const Vec3& eye) {
+    World& w = *g_world;
+    const src::Scene& m = *w.scene;
+    auto pose = [](void* c, const Vec3& at, const Vec3& rot) {
+        Fn<void (*)(void*, const Vec3*, const Vec3*, bool, void*, uint8_t)>(off::SetWorldPose)(c, &at, &rot, false,
+                                                                                               nullptr, 1);
+    };
+    for (auto& s : w.shapes)
+        if (s.sky && s.draw) {
+            const Vec3 at = s.ent < 0 ? w.origin : s.pos;
+            const double k = src::kFar;
+            pose(s.draw, {eye.x + (at.x - eye.x) * k, eye.y + (at.y - eye.y) * k, eye.z + (at.z - eye.z) * k}, s.rot);
+        }
+    if (m.skyBox >= 0 && w.shapes[m.skyBox].draw) pose(w.shapes[m.skyBox].draw, eye, {});
+
+    if (m.sees.empty()) return;
+    const double now = Now();
+    int in = m.clusterAt(InMap(eye, 0));
+    if (in >= 0)
+        w.clusterAt = now;
+    else if (now - w.clusterAt < 0.5)
+        in = w.cluster;  // the camera brushes a wall
+    if (in == w.cluster && now < w.sightAt) return;
+    w.cluster = in;
+    w.sightAt = now + 0.2;
+    for (auto& s : w.shapes) {
+        if (!s.draw || s.sky || s.part == m.skyBox) continue;
+        const src::Part& p = m.parts[s.part];
+        if (s.ent >= 0 && (s.inAt.x != s.pos.x || s.inAt.y != s.pos.y || s.inAt.z != s.pos.z)) {
+            s.inAt = s.pos;
+            s.in.clear();
+            const F3 o = InMap(s.pos, 0);
+            const float size = std::max(src::Len(p.lo), src::Len(p.hi));
+            if (size < 1e6f) m.clustersIn(o - F3{size, size, size}, o + F3{size, size, size}, s.in);
+        }
+        const bool see = m.Sees(in, s.ent < 0 ? p.in : s.in);
+        if (see) s.seenAt = now;
+        if (see != s.away || (!see && now - s.seenAt < 0.5)) continue;
+        s.away = !see;
+        if (s.shown) Fn<void (*)(void*, bool, bool)>(off::SetVisibility)(s.draw, see, false);
+    }
+}
+
 static void Play(void*, const Vec3&, double dt) {
     World& w = *g_world;
     const bool passive = w.shared && g_api->joined();
@@ -1298,12 +1378,7 @@ static void Play(void*, const Vec3&, double dt) {
     Small();
     MoveShards(dt);
     LightPlayer(p.eye, p.look, c, dt);
-    if (w.scene->skyBox >= 0)
-        if (void* m = w.shapes[w.scene->skyBox].draw) {
-            const Vec3 rot{};
-            Fn<void (*)(void*, const Vec3*, const Vec3*, bool, void*, uint8_t)>(off::SetWorldPose)(m, &c, &rot, false,
-                                                                                                   nullptr, 1);
-        }
+    Sight(Camera({c.x, c.y, c.z + kEye}));
     static double coverAt;
     if (Now() >= coverAt) {
         coverAt = Now() + 1;
@@ -1321,7 +1396,7 @@ static void Play(void*, const Vec3&, double dt) {
 }
 
 static void (*oShot)(void*, void*, void*, void*);
-static void (*oSwing)(void*, void*, void*, float, void*);
+static void (*oSwing)(void*, void**);
 
 static void hkShot(void* self, void* a, void* b, void* c) {
     static int said;
@@ -1330,10 +1405,12 @@ static void hkShot(void* self, void* a, void* b, void* c) {
     oShot(self, a, b, c);
 }
 
-static void hkSwing(void* self, void* mesh, void* anim, float length, void* ref) {
-    oSwing(self, mesh, anim, length, ref);
-    if (!mesh || !g_char) return;
-    if (void* who = At<void*>(mesh, off::ObjectOuter); who != g_char) {
+static void hkSwing(void* self, void** payload) {
+    oSwing(self, payload);
+    void* mesh = payload ? *payload : nullptr;
+    void* who = mesh ? At<void*>(mesh, 0xa8) : nullptr;  // the component's owner
+    if (!who || !g_char) return;
+    if (who != g_char) {
         for (auto& [id, g] : g_guests) g.swing |= g.body == who;
         return;
     }
