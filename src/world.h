@@ -425,7 +425,7 @@ inline std::optional<Model> LoadModel(const Files& fs, const std::string& name) 
                                  sa = sg + x.at<int32_t>(sg + 20);
                     for (int s = 0; s < n(x, sg + 16); ++s) {
                         const size_t st = sa + 27 * size_t(s);
-                        if (!(x.at<uint8_t>(st + 18) & 1)) continue;
+                        if (x.at<uint8_t>(st + 18) & 2) continue;  // strips. some compilers leave lists unmarked
                         const int first = n(x, st + 4), cnt = n(x, st);
                         for (int i = 0; i + 2 < cnt; i += 3)
                             for (int c = 0; c < 3; ++c) {
@@ -598,6 +598,7 @@ private:
         Drop(count_);
         Drop(modelCache_);
         Drop(vmtCache_);
+        Drop(faceIn_);
         Drop(shines_);
         Drop(litIds_);
         Drop(faces_);
@@ -883,8 +884,8 @@ private:
     }
 
     void Mark(int cluster, std::vector<uint64_t>& out) const {
-        if (cluster < 0 || cluster >= int(S.sees.size())) return;
-        out.resize(S.sees[0].size());
+        if (cluster < 0 || cluster >= clusters_) return;
+        out.resize((clusters_ + 63) / 64);
         out[cluster >> 6] |= 1ull << (cluster & 63);
     }
 
@@ -942,6 +943,7 @@ private:
             }
         }
         S.sees = std::move(sees);
+        clusters_ = n;  // S is gone once the map stands
         faceIn_.resize(faces_.size());
         for (auto& l : leafs_)
             if (l.cluster >= 0)
@@ -2280,6 +2282,7 @@ private:
     std::unordered_map<std::string, int> texIds_, matIds_;
     std::map<std::array<int, 3>, int> cells_;
     std::vector<std::vector<int>> faceIn_;  // clusters
+    int clusters_ = 0;
     std::unordered_map<std::string, std::optional<Model>> modelCache_;
     std::unordered_map<std::string, Vmt> vmtCache_;
     std::unordered_map<std::string, std::optional<Shine>> shines_;

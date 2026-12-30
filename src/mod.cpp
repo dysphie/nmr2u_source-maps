@@ -105,7 +105,7 @@ struct Shape {
     bool sky = false, away = false;  // away: can't be seen from here
     double seenAt = 0;
     std::vector<uint64_t> in;
-    Vec3 inAt{1e30, 0, 0};
+    Vec3 inAt{1e30, 0, 0}, inRot{};
     int part = -1, ent = -1;
     Vec3 pos{}, rot{}, to{}, toRot{};  // to: where the host says it is
 };
@@ -1277,6 +1277,14 @@ static Vec3 Camera(Vec3 other) {
     return v.at;
 }
 
+static Vec3 Turned(const Vec3& v, const Vec3& rot) {
+    const double d = 3.14159265358979 / 180, sp = sin(rot.x * d), cp = cos(rot.x * d), sy = sin(rot.y * d),
+                 cy = cos(rot.y * d), sr = sin(rot.z * d), cr = cos(rot.z * d);
+    return {v.x * cp * cy + v.y * (sr * sp * cy - cr * sy) - v.z * (cr * sp * cy + sr * sy),
+            v.x * cp * sy + v.y * (sr * sp * sy + cr * cy) + v.z * (cy * sr - cr * sp * sy),
+            v.x * sp - v.y * sr * cp + v.z * cr * cp};
+}
+
 // keeps the sky behind everything and hides what the map says you can't see from here
 static void Sight(const Vec3& eye) {
     World& w = *g_world;
@@ -1306,12 +1314,19 @@ static void Sight(const Vec3& eye) {
     for (auto& s : w.shapes) {
         if (!s.draw || s.sky || s.part == m.skyBox) continue;
         const src::Part& p = m.parts[s.part];
-        if (s.ent >= 0 && (s.inAt.x != s.pos.x || s.inAt.y != s.pos.y || s.inAt.z != s.pos.z)) {
+        auto same = [](const Vec3& a, const Vec3& b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
+        if (s.ent >= 0 && !(same(s.inAt, s.pos) && same(s.inRot, s.rot))) {
             s.inAt = s.pos;
+            s.inRot = s.rot;
             s.in.clear();
-            const F3 o = InMap(s.pos, 0);
-            const float size = std::max(src::Len(p.lo), src::Len(p.hi));
-            if (size < 1e6f) m.clustersIn(o - F3{size, size, size}, o + F3{size, size, size}, s.in);
+            F3 lo{1e9f, 1e9f, 1e9f}, hi{-1e9f, -1e9f, -1e9f};
+            for (int i = 0; i < 8; ++i) {
+                const Vec3 c = Turned(m.P({i & 1 ? p.hi.x : p.lo.x, i & 2 ? p.hi.y : p.lo.y, i & 4 ? p.hi.z : p.lo.z}), s.rot);
+                const F3 at = InMap({s.pos.x + c.x, s.pos.y + c.y, s.pos.z + c.z}, 0);
+                lo = {std::min(lo.x, at.x), std::min(lo.y, at.y), std::min(lo.z, at.z)};
+                hi = {std::max(hi.x, at.x), std::max(hi.y, at.y), std::max(hi.z, at.z)};
+            }
+            if (p.lo.x <= p.hi.x) m.clustersIn(lo, hi, s.in);
         }
         const bool see = m.Sees(in, s.ent < 0 ? p.in : s.in);
         if (see) s.seenAt = now;

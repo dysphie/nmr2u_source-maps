@@ -433,7 +433,7 @@ static void Obey(const Act& a, const Ids& ids, src::Game& g) {
             const char* kind = kid || a.text.find("runner") != a.text.npos || a.text.find("turned") != a.text.npos
                                    ? "runner"
                                : a.text.find("crawl") != a.text.npos ? "crawler"
-                                                                     : "shambler";
+                                                                     : "walker";  // their shambler is a gas one
             const Vec3 p = Standing(a.at);
             Zed z;
             z.feet = z.was = z.home = a.at;
