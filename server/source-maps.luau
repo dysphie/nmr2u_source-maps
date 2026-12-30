@@ -354,51 +354,37 @@ function verbs.give(a)
     return p and n and p:Give(n) and "1" or nil
 end
 
--- icons and names as the game has them. only a real item knows its icon
-local looks = {}
-local function look(n)
-    if looks[n] then return looks[n] end
-    local l = { title = GetItemTitle(n) or n, icon = "", wide = 1 }
-    local i = ground and SpawnItem(n, ground - up * 5000)
-    if i then
-        local d = i:Get("ItemDescriptor")
-        local brush = d and d:Get("IconBrush")
-        local art = brush and brush.ResourceObject
-        if art then
-            l.icon = string.match(art:GetPath(), "^[^.]+")
-            l.wide = brush.ImageSize.X / math.max(brush.ImageSize.Y, 1)
-        end
-        i:Remove()
-        looks[n] = l
-    end
-    return l
-end
-
 local function kind(class)
-    if class == "item_maglite" then return "Gear" end
-    return ({ fa = "Firearm", bow = "Firearm", me = "Melee", tool = "Melee", item = "Meds", exp = "Throwable" })[string.match(class, "^%a+")]
-        or "Ammo"
+    if string.find(class, "^item") then return 2 end
+    return if string.find(class, "^ammo") then 3 else 1
 end
 
 function verbs.box(a)  -- player, 1 for no categories, classes
     local p = who(a[1])
     if not p then return end
-    local out = { "box", a[2] or "" }
+    local all = { items = {}, slots = 18, title = "" }
+    local sorted = {
+        { title = "Weapons", items = {}, slots = 8 }, { title = "Gear", items = {}, slots = 4 },
+        { title = "Ammo", items = {}, slots = 8 },
+    }
+    local from = {}
     for k = 3, #a do
         local n = name(a[k], 1)
         if n then
-            local l = look(n)
-            table.insert(out, table.concat({ a[k], n, l.title, l.icon, string.format("%.3f", l.wide), kind(a[k]) }, "\t"))
+            local g = if a[2] == "1" then all else sorted[kind(a[k])]
+            from[g] = from[g] or {}
+            table.insert(g.items, n)
+            table.insert(from[g], a[k])
         end
     end
-    p:Send(table.concat(out, "\n"))
-    return #out > 2 and "1" or nil
+    if not next(from) then return p:CloseGrid() end
+    local groups = if a[2] == "1" then { all } else sorted
+    p:ShowGrid(groups, function(group, index)
+        local g = groups[group]
+        CallNative("source-maps.pick", `{a[1]} {g and from[g] and from[g][index] or ""}`)
+    end)
+    return "1"
 end
-
-On("client_message", function(e)
-    local what = string.match(e.text, "^pick ?([%w_]*)$")
-    if what then CallNative("source-maps.pick", `{e.player.host and 1 or e.player.id} {what}`) end
-end)
 
 function verbs.ground(a) ground = Vector(tonumber(a[1]), tonumber(a[2]), tonumber(a[3])) end
 
@@ -410,7 +396,7 @@ function verbs.clear()
         if p then p:SetView(nil, 0) end
         c:Remove()
     end
-    for _, p in GetPlayers() do p:Send("box\n") end
+    for _, p in GetPlayers() do p:CloseGrid() end
     laid, zeds, cams, soon = {}, {}, {}, {}
 end
 
