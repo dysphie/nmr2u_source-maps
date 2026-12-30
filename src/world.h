@@ -187,12 +187,35 @@ inline uint8_t ToSrgb(float v) {
     return t[int(std::clamp(v, 0.f, 1.f) * 4096)];
 }
 
+inline __m128 Mix(__m128 a, __m128 b, __m128 t) { return _mm_add_ps(a, _mm_mul_ps(_mm_sub_ps(b, a), t)); }
+
+// four at once and close to the exact curves. alpha isn't a colour, so it stays as it is
+inline __m128 Linear(uint32_t px) {
+    const __m128i zero = _mm_setzero_si128();
+    const __m128 c = _mm_mul_ps(
+        _mm_cvtepi32_ps(_mm_unpacklo_epi16(_mm_unpacklo_epi8(_mm_cvtsi32_si128(int(px)), zero), zero)), _mm_set1_ps(1 / 255.f));
+    const __m128 k3 = _mm_set_ps(0, 0.305306f, 0.305306f, 0.305306f), k2 = _mm_set_ps(0, 0.682171f, 0.682171f, 0.682171f),
+                 k1 = _mm_set_ps(1, 0.012523f, 0.012523f, 0.012523f);
+    return _mm_mul_ps(c, _mm_add_ps(_mm_mul_ps(c, _mm_add_ps(_mm_mul_ps(c, k3), k2)), k1));
+}
+
+inline uint32_t Srgb(__m128 v) {
+    v = _mm_min_ps(_mm_max_ps(v, _mm_setzero_ps()), _mm_set1_ps(1));
+    const __m128 a = _mm_sqrt_ps(v), b = _mm_sqrt_ps(a), c = _mm_sqrt_ps(b);
+    const __m128 r = _mm_sub_ps(_mm_add_ps(_mm_mul_ps(a, _mm_set1_ps(0.662003f)), _mm_mul_ps(b, _mm_set1_ps(0.684122f))),
+                                _mm_add_ps(_mm_mul_ps(c, _mm_set1_ps(0.323584f)), _mm_mul_ps(v, _mm_set1_ps(0.022541f))));
+    const __m128 dark = _mm_cmplt_ps(v, _mm_set1_ps(0.0031308f));
+    const __m128 full = _mm_or_ps(_mm_and_ps(dark, _mm_mul_ps(v, _mm_set1_ps(12.92f))), _mm_andnot_ps(dark, r));
+    const __m128i i = _mm_cvtps_epi32(_mm_mul_ps(full, _mm_set1_ps(255)));
+    return uint32_t(_mm_cvtsi128_si32(_mm_packus_epi16(_mm_packs_epi32(i, i), i))) & 0xffffff;
+}
+
 template <class F>
 void Parallel(int n, F f) {
     std::atomic<int> next{0};
     std::atomic<bool> bad{false};
     std::vector<std::thread> t;
-    const int count = std::clamp(int(std::thread::hardware_concurrency()) / 2, 1, 8);
+    const int count = std::clamp(int(std::thread::hardware_concurrency()) - 2, 1, 16);
     for (int k = 0; k < count; ++k)
         t.emplace_back([&] {
             SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
@@ -536,6 +559,10 @@ public:
         S.scale = scale;
     }
 
+    // for the baked walls. the ones near where people can walk get more of it
+    size_t texels = size_t(260) << 20;
+    std::vector<F3> eyes;
+
     Scene Load(const std::filesystem::path& path) {
         Step("Reading map");
         const auto stem = path.stem().u8string();
@@ -562,8 +589,10 @@ public:
 
     // keeps its lighting around for later questions
     static Scene LoadLit(Files& files, double scale, const std::filesystem::path& path,
-                         std::function<void(const char*)> progress = {}) {
+                         std::function<void(const char*)> progress = {}, size_t texels = 0, std::vector<F3> eyes = {}) {
         auto l = std::make_shared<Loader>(files, scale, std::move(progress));
+        l->texels = std::max(l->texels, texels);
+        l->eyes = std::move(eyes);
         Scene s = l->Load(path);
         l->LightAt({});
         l->Slim();
@@ -2014,9 +2043,19 @@ private:
         }
     }
 
+    static float TexelsPerLuxel(const Baked& b, const Texture& t) {
+        if (b.disp < 0)
+            return std::max(std::hypot(b.solve[0][0], b.solve[1][0] * t.h / t.w),
+                            std::hypot(b.solve[0][1], b.solve[1][1] * t.h / t.w)) *
+                   t.w;
+        auto side = [&](F2 p, F2 q, int n) { return std::hypot(p.u - q.u, p.v - q.v) / std::max(1, n); };
+        return std::max(side(b.corner[1], b.corner[0], b.H), side(b.corner[3], b.corner[0], b.W)) * t.w;
+    }
+
     void Bake() {
-        const int page = 8192, pad = 2;
-        double density = 1;
+        const int page = 8192, pad = 4, levels = 4;
+        double density = 0.25;
+        std::vector<float> finest(baked_.size());  // beyond this there's nothing more to see
         std::vector<int> order(baked_.size());
         std::vector<int> heights;
         int pages = 0;
@@ -2031,15 +2070,38 @@ private:
             if (const Vmt& v = vmts_[tex_[f.texinfo].data]; v.glow || v.self) top = std::max(top, v.glow ? 2 : ShineTop(v));
             b.group = 0;
             while (b.group < 4 && top * 0.6f <= kRange[b.group + 1]) ++b.group;
+            const int t = TextureId(vmts_[tex_[f.texinfo].data].base);
+            finest[&b - baked_.data()] = t < 0 ? 1 : TexelsPerLuxel(b, S.textures[t]);
         }
+        std::vector<float> share(baked_.size(), 1);
+        for (F3& e : eyes) {
+            const auto p = S.P(e);
+            e = {float(p.x), float(p.y), float(p.z)};
+        }
+        if (!eyes.empty()) Parallel(int(baked_.size()), [&](int i) {
+            const Baked& b = baked_[i];
+            const auto& pos = S.parts[b.batchPart].batches[b.batch].pos;
+            F3 lo{1e9f, 1e9f, 1e9f}, hi{-1e9f, -1e9f, -1e9f};
+            for (int k = b.corner0; k < b.corner0 + count_[i]; ++k) {
+                lo = {std::min(lo.x, float(pos[k].x)), std::min(lo.y, float(pos[k].y)), std::min(lo.z, float(pos[k].z))};
+                hi = {std::max(hi.x, float(pos[k].x)), std::max(hi.y, float(pos[k].y)), std::max(hi.z, float(pos[k].z))};
+            }
+            float best = 1e12f;
+            for (const F3& e : eyes) {
+                const F3 d{std::max({lo.x - e.x, e.x - hi.x, 0.f}), std::max({lo.y - e.y, e.y - hi.y, 0.f}),
+                           std::max({lo.z - e.z, e.z - hi.z, 0.f})};
+                best = std::min(best, Dot(d, d));
+            }
+            share[i] = std::clamp(200 * float(S.scale) / std::sqrt(std::max(best, 1.f)), 0.2f, 1.f);
+        });
         std::vector<int> group;  // of each page
-        for (;; density *= 1.25) {
+        for (;; density *= 1.1) {
             for (size_t i = 0; i < baked_.size(); ++i) {
                 Baked& b = baked_[i];
-                b.k = std::clamp(int(std::lround(luxels_[i] / density)), 1, 32);
-                while (b.k > 1 && std::max(b.W, b.H) * b.k > 2000) b.k /= 2;
-                b.w = (b.W * b.k + 1 + 2 * pad + 15) & ~15;
-                b.h = (b.H * b.k + 1 + 2 * pad + 15) & ~15;
+                b.k = std::clamp(int(std::lround(std::min(luxels_[i] / density, double(finest[i])) * share[i])), 1, 128);
+                b.k = std::min(b.k, std::max(1, 4000 / std::max({b.W, b.H, 1})));
+                b.w = (b.W * b.k + 1 + 2 * pad + 31) & ~31;
+                b.h = (b.H * b.k + 1 + 2 * pad + 31) & ~31;
             }
             std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
                 return std::pair(baked_[a].group, -baked_[a].h) < std::pair(baked_[b].group, -baked_[b].h);
@@ -2069,7 +2131,7 @@ private:
             }
             for (int h : heights) area += size_t(h) * page;
             pages = int(group.size());
-            if (area <= size_t(260) << 20 || density > 40) break;
+            if (area <= texels || density > 40) break;
         }
         for (int i = 0; i < pages; ++i) {
             Texture t;
@@ -2077,24 +2139,14 @@ private:
             t.h = heights[i];
             S.pageRange.push_back(kRange[group[i]]);
             t.format = DXT1;
-            for (int m = 0; m < 3; ++m) t.mips.emplace_back(MipSize(DXT1, t.w >> m, t.h >> m));
+            for (int m = 0; m < levels; ++m) t.mips.emplace_back(MipSize(DXT1, t.w >> m, t.h >> m));
             S.pages.push_back(std::move(t));
         }
         // at about the resolution of the pages
         std::map<std::pair<int, int>, Pixels> cache;
         auto wanted = [&](const Baked& b, int tex) {
             const Texture& t = S.textures[tex];
-            float du = 0;
-            if (b.disp < 0)
-                du = std::max(std::hypot(b.solve[0][0], b.solve[1][0] * t.h / t.w),
-                              std::hypot(b.solve[0][1], b.solve[1][1] * t.h / t.w)) *
-                     t.w / b.k;
-            else
-                du = std::max({std::hypot(b.corner[1].u - b.corner[0].u, b.corner[1].v - b.corner[0].v) /
-                                   std::max(1, b.H * b.k),
-                               std::hypot(b.corner[3].u - b.corner[0].u, b.corner[3].v - b.corner[0].v) /
-                                   std::max(1, b.W * b.k)}) *
-                     t.w;
+            const float du = TexelsPerLuxel(b, t) / b.k;
             return std::clamp(int(std::floor(std::log2(std::max(1.f, du)) + 0.3f)), 0, int(t.mips.size()) - 1);
         };
 
@@ -2109,112 +2161,103 @@ private:
                 const int t = TextureId(n);
                 if (t < 0) return nullptr;
                 const int m = wanted(baked_[i], t);
-                const auto [it, fresh] = cache.try_emplace({t, m});
-                if (fresh) it->second = Decode(S.textures[t], m);
-                return &it->second;
+                return &cache[{t, m}];
             };
             jobs[i].a = get(v.base);
             if (baked_[i].disp >= 0 && !v.base2.empty()) jobs[i].b = get(v.base2);
         }
-        const auto& lin = ToLinear();
-        auto sample = [&](const Pixels* p, float u, float v, float* alpha = nullptr) -> F3 {
-            if (!p) return {0.1f, 0.1f, 0.1f};
+        std::vector<std::pair<const std::pair<int, int>, Pixels>*> open;
+        for (auto& c : cache) open.push_back(&c);
+        Parallel(int(open.size()),
+                 [&](int i) { open[i]->second = Decode(S.textures[open[i]->first.first], open[i]->first.second); });
+        auto sample = [](const Pixels* p, float u, float v) {
+            if (!p) return _mm_set_ps(1, 0.1f, 0.1f, 0.1f);
             u = u * p->w - 0.5f;
             v = v * p->h - 0.5f;
             const float fu = std::floor(u), fv = std::floor(v);
-            const float a = u - fu, b = v - fv;
             auto wrap = [](float f, int n) {
-                const float r = std::fmod(f, float(n));
-                const int i = std::isfinite(r) ? int(r) : 0;
-                return std::clamp(i < 0 ? i + n : i, 0, n - 1);
+                const float r = f - std::floor(f / n) * n;
+                return r >= 0 && r < n ? int(r) : 0;
             };
             const int x0 = wrap(fu, p->w), y0 = wrap(fv, p->h), x1 = x0 + 1 == p->w ? 0 : x0 + 1,
                       y1 = y0 + 1 == p->h ? 0 : y0 + 1;
-            F3 r;
-            const uint32_t c[4] = {p->px[size_t(y0) * p->w + x0], p->px[size_t(y0) * p->w + x1],
-                                   p->px[size_t(y1) * p->w + x0], p->px[size_t(y1) * p->w + x1]};
-            const float w[4] = {(1 - a) * (1 - b), a * (1 - b), (1 - a) * b, a * b};
-            for (int i = 0; i < 4; ++i) r = r + F3{lin[c[i] & 255], lin[c[i] >> 8 & 255], lin[c[i] >> 16 & 255]} * w[i];
-            if (alpha) *alpha = ((c[0] >> 24) * w[0] + (c[1] >> 24) * w[1] + (c[2] >> 24) * w[2] + (c[3] >> 24) * w[3]) / 255;
-            return r;
+            const uint32_t *top = &p->px[size_t(y0) * p->w], *low = &p->px[size_t(y1) * p->w];
+            const __m128 a = _mm_set1_ps(u - fu), b = _mm_set1_ps(v - fv);
+            return Mix(Mix(Linear(top[x0]), Linear(top[x1]), a), Mix(Linear(low[x0]), Linear(low[x1]), a), b);
         };
         const View lv(light_);
         Parallel(int(baked_.size()), [&](int i) {
             const Baked& b = baked_[i];
             const Face& f = faces_[b.face];
             const Vmt& vm = vmts_[tex_[f.texinfo].data];
-            std::vector<F3> lux(size_t(b.W + 1) * (b.H + 1));
-            for (size_t k = 0; k < lux.size(); ++k) lux[k] = Rgbe(lv, size_t(f.light) + k * 4);
-            std::vector<F3> out(size_t(b.w) * b.h);
-            for (int y = 0; y < b.h; ++y)
-                for (int x = 0; x < b.w; ++x) {
-                    const float s = float(x - pad) / b.k, t = float(y - pad) / b.k, cs = std::clamp(s, 0.f, float(b.W)),
-                                ct = std::clamp(t, 0.f, float(b.H));
-                    const int s0 = std::min(int(cs), std::max(0, b.W - 1)),
-                              t0 = std::min(int(ct), std::max(0, b.H - 1)), s1 = std::min(s0 + 1, b.W),
-                              t1 = std::min(t0 + 1, b.H);
-                    const float fs2 = cs - s0, ft = ct - t0;
-                    auto L2 = [&](int u, int v) { return lux[size_t(v) * (b.W + 1) + u]; };
-                    F3 l = (L2(s0, t0) * (1 - fs2) + L2(s1, t0) * fs2) * (1 - ft) +
-                           (L2(s0, t1) * (1 - fs2) + L2(s1, t1) * fs2) * ft;
-                    F3 a;
-                    float own = 0;
-                    if (b.disp < 0)
-                        a = sample(jobs[i].a, b.solve[0][0] * s + b.solve[0][1] * t + b.solve[0][2],
-                                   b.solve[1][0] * s + b.solve[1][1] * t + b.solve[1][2], &own);
-                    else {
-                        const float p = b.W ? cs / b.W : 0, q = b.H ? ct / b.H : 0;
-                        const F2 ul{b.corner[0].u + (b.corner[1].u - b.corner[0].u) * q,
-                                    b.corner[0].v + (b.corner[1].v - b.corner[0].v) * q},
-                            ur{b.corner[3].u + (b.corner[2].u - b.corner[3].u) * q,
-                               b.corner[3].v + (b.corner[2].v - b.corner[3].v) * q};
-                        const float u = ul.u + (ur.u - ul.u) * p, v = ul.v + (ur.v - ul.v) * p;
-                        a = sample(jobs[i].a, u, v, &own);
-                        if (jobs[i].b) {
-                            const Disp& d = disps_[b.disp];
-                            const int N = 1 << d.power;
-                            const float gx = p * N, gy = q * N;
-                            const int x0 = std::min(int(gx), N - 1), y0 = std::min(int(gy), N - 1);
-                            auto A = [&](int xx, int yy) {
-                                return dispVerts_[size_t(d.firstVert) + size_t(yy) * (N + 1) + xx].alpha / 255;
-                            };
-                            const float w = std::clamp(
-                                (A(x0, y0) * (1 - gx + x0) + A(x0 + 1, y0) * (gx - x0)) * (1 - gy + y0) +
-                                    (A(x0, y0 + 1) * (1 - gx + x0) + A(x0 + 1, y0 + 1) * (gx - x0)) * (gy - y0),
-                                0.f, 1.f);
-                            a = a * (1 - w) + sample(jobs[i].b, u, v) * w;
-                        }
-                    }
-                    if (vm.glow) l = {std::max(l.x, 1.f), std::max(l.y, 1.f), std::max(l.z, 1.f)};
-                    if (vm.self) l = l * (1 - own) + F3{vm.selfTint[0], vm.selfTint[1], vm.selfTint[2]} * own;
-                    out[size_t(y) * b.w + x] =
-                        F3{a.x * l.x * vm.tint[0], a.y * l.y * vm.tint[1], a.z * l.z * vm.tint[2]} *
-                        (1 / kRange[b.group]);
-                }
+            std::vector<__m128> lux(size_t(b.W + 1) * (b.H + 1));
+            for (size_t k = 0; k < lux.size(); ++k) {
+                const F3 l = Rgbe(lv, size_t(f.light) + k * 4);
+                lux[k] = _mm_set_ps(0, l.z, l.y, l.x);
+            }
+            const __m128 scale = _mm_mul_ps(_mm_set_ps(0, vm.tint[2], vm.tint[1], vm.tint[0]), _mm_set1_ps(1 / kRange[b.group])),
+                         self = _mm_set_ps(0, vm.selfTint[2], vm.selfTint[1], vm.selfTint[0]);
             Texture& pg = S.pages[b.page];
-            int w = b.w, h = b.h;
-            for (int m = 0; m < 3; ++m) {
-                const int bx = (b.x >> m) / 4, by = (b.y >> m) / 4, stride = (pg.w >> m) / 4;
-                for (int y = 0; y < h; y += 4)
-                    for (int x = 0; x < w; x += 4) {
-                        uint32_t px[16];
-                        for (int k = 0; k < 16; ++k) {
-                            const F3& c = out[size_t(y + k / 4) * w + x + k % 4];
-                            px[k] = ToSrgb(c.x) | ToSrgb(c.y) << 8 | ToSrgb(c.z) << 16;
+            constexpr int rows = 1 << (levels + 1);  // four of the smallest mip
+            std::vector<__m128> out(size_t(b.w) * rows);
+            for (int from = 0; from < b.h; from += rows) {
+                for (int y = 0; y < rows; ++y) {
+                    const float t = float(from + y - pad) / b.k, ct = std::clamp(t, 0.f, float(b.H));
+                    const int t0 = std::min(int(ct), std::max(0, b.H - 1)), t1 = std::min(t0 + 1, b.H);
+                    const __m128 *up = &lux[size_t(t0) * (b.W + 1)], *down = &lux[size_t(t1) * (b.W + 1)],
+                                 ft = _mm_set1_ps(ct - t0);
+                    for (int x = 0; x < b.w; ++x) {
+                        const float s = float(x - pad) / b.k, cs = std::clamp(s, 0.f, float(b.W));
+                        const int s0 = std::min(int(cs), std::max(0, b.W - 1)), s1 = std::min(s0 + 1, b.W);
+                        const __m128 fs1 = _mm_set1_ps(cs - s0);
+                        __m128 l = Mix(Mix(up[s0], up[s1], fs1), Mix(down[s0], down[s1], fs1), ft), a;
+                        if (b.disp < 0)
+                            a = sample(jobs[i].a, b.solve[0][0] * s + b.solve[0][1] * t + b.solve[0][2],
+                                       b.solve[1][0] * s + b.solve[1][1] * t + b.solve[1][2]);
+                        else {
+                            const float p = b.W ? cs / b.W : 0, q = b.H ? ct / b.H : 0;
+                            const F2 ul{b.corner[0].u + (b.corner[1].u - b.corner[0].u) * q,
+                                        b.corner[0].v + (b.corner[1].v - b.corner[0].v) * q},
+                                ur{b.corner[3].u + (b.corner[2].u - b.corner[3].u) * q,
+                                   b.corner[3].v + (b.corner[2].v - b.corner[3].v) * q};
+                            const float u = ul.u + (ur.u - ul.u) * p, v = ul.v + (ur.v - ul.v) * p;
+                            a = sample(jobs[i].a, u, v);
+                            if (jobs[i].b) {
+                                const Disp& d = disps_[b.disp];
+                                const int N = 1 << d.power;
+                                const float gx = p * N, gy = q * N;
+                                const int x0 = std::min(int(gx), N - 1), y0 = std::min(int(gy), N - 1);
+                                auto A = [&](int xx, int yy) {
+                                    return dispVerts_[size_t(d.firstVert) + size_t(yy) * (N + 1) + xx].alpha / 255;
+                                };
+                                const float w = std::clamp(
+                                    (A(x0, y0) * (1 - gx + x0) + A(x0 + 1, y0) * (gx - x0)) * (1 - gy + y0) +
+                                        (A(x0, y0 + 1) * (1 - gx + x0) + A(x0 + 1, y0 + 1) * (gx - x0)) * (gy - y0),
+                                    0.f, 1.f);
+                                a = Mix(a, sample(jobs[i].b, u, v), _mm_set1_ps(w));
+                            }
                         }
-                        EncodeBlock(px, &pg.mips[m][(size_t(by + y / 4) * stride + bx + x / 4) * 8]);
+                        if (vm.glow) l = _mm_max_ps(l, _mm_set1_ps(1));
+                        if (vm.self) l = Mix(l, self, _mm_shuffle_ps(a, a, 0xff));
+                        out[size_t(y) * b.w + x] = _mm_mul_ps(_mm_mul_ps(a, l), scale);
                     }
-                if (m == 2) break;
-                std::vector<F3> half(size_t(w / 2) * (h / 2));
-                for (int y = 0; y < h / 2; ++y)
-                    for (int x = 0; x < w / 2; ++x)
-                        half[size_t(y) * (w / 2) + x] =
-                            (out[size_t(2 * y) * w + 2 * x] + out[size_t(2 * y) * w + 2 * x + 1] +
-                             out[size_t(2 * y + 1) * w + 2 * x] + out[size_t(2 * y + 1) * w + 2 * x + 1]) *
-                            0.25f;
-                out = std::move(half);
-                w /= 2;
-                h /= 2;
+                }
+                for (int m = 0, w = b.w, h = rows; m < levels; ++m, w /= 2, h /= 2) {
+                    const size_t bx = (b.x >> m) / 4, by = ((b.y + from) >> m) / 4, stride = (pg.w >> m) / 4;
+                    for (int y = 0; y < h; y += 4)
+                        for (int x = 0; x < w; x += 4) {
+                            uint32_t px[16];
+                            for (int k = 0; k < 16; ++k) px[k] = Srgb(out[size_t(y + k / 4) * w + x + k % 4]);
+                            EncodeBlock(px, &pg.mips[m][((by + y / 4) * stride + bx + x / 4) * 8]);
+                        }
+                    if (m + 1 < levels)
+                        for (int y = 0; y < h / 2; ++y)
+                            for (int x = 0; x < w / 2; ++x) {
+                                const __m128* c = &out[size_t(2 * y) * w + 2 * x];
+                                out[size_t(y) * (w / 2) + x] = _mm_mul_ps(
+                                    _mm_add_ps(_mm_add_ps(c[0], c[1]), _mm_add_ps(c[w], c[w + 1])), _mm_set1_ps(0.25f));
+                            }
+                }
             }
         });
         // batches can end up on several pages, so split those

@@ -22,6 +22,19 @@ public:
 
     std::vector<Area> areas;
 
+    std::vector<F3> Eyes() const {
+        std::vector<F3> out;
+        for (const Area& a : areas) {
+            const int nx = 1 + int((a.hi.x - a.lo.x) / 100), ny = 1 + int((a.hi.y - a.lo.y) / 100);
+            for (int i = 0; i < nx; ++i)
+                for (int k = 0; k < ny; ++k) {
+                    const float x = a.lo.x + (a.hi.x - a.lo.x) * (i + 0.5f) / nx, y = a.lo.y + (a.hi.y - a.lo.y) * (k + 0.5f) / ny;
+                    out.push_back({x, y, a.Height(x, y) + 64});
+                }
+        }
+        return out;
+    }
+
     static Nav Load(View file) {
         const Bytes open = Unpack(file);
         const View b(open);

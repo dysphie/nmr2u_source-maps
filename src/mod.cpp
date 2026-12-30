@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <dxgi1_4.h>
 #include <atomic>
 #include <mutex>
 #include <thread>
@@ -8,6 +9,8 @@
 #include "sdk/menu.h"
 #include "sdk/overlay.h"
 #include "sdk/game.h"
+
+#pragma comment(lib, "dxgi.lib")
 
 extern char* Unchained_Image;  // the game, or the stand-in of the tests
 
@@ -1531,22 +1534,45 @@ static void Alone(double dt) {
     MoveShards(dt);
 }
 
+// a quarter of the free memory, a texel takes 2/3 of a byte with its mips
+static size_t WallTexels() {
+    size_t most = 0;
+    IDXGIFactory4* factory = nullptr;
+    if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory4), reinterpret_cast<void**>(&factory)))) return 0;
+    IDXGIAdapter1* card = nullptr;
+    for (UINT i = 0; factory->EnumAdapters1(i, &card) == S_OK; ++i) {
+        IDXGIAdapter3* memory = nullptr;
+        DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+        if (SUCCEEDED(card->QueryInterface(__uuidof(IDXGIAdapter3), reinterpret_cast<void**>(&memory)))) {
+            memory->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info);
+            memory->Release();
+        }
+        card->Release();
+        if (info.Budget > info.CurrentUsage) most = std::max(most, size_t(info.Budget - info.CurrentUsage) * 3 / 8);
+    }
+    factory->Release();
+    MEMORYSTATUSEX ram{sizeof ram};
+    GlobalMemoryStatusEx(&ram);
+    return std::min({most, size_t(ram.ullAvailPhys) * 3 / 8, size_t(900) << 20});
+}
+
 static void Load(src::MapFile map, std::vector<std::filesystem::path> content, double scale) {
     try {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
         src::Files files;
         for (auto& c : content) files.AddFolder(c);
         src::AddOwnFolder(files, map.file);
+        if (const auto f = src::Companion(files, map.file, ".nav")) try {
+                g_loadedNav = src::Nav::Load(*f);
+            } catch (const std::exception&) {}
         g_loaded = std::make_unique<src::Scene>(
-            src::Loader::LoadLit(files, scale, map.file, [&](const char* s) { ShowText(map.name, Wide(s), L""); }));
+            src::Loader::LoadLit(files, scale, map.file, [&](const char* s) { ShowText(map.name, Wide(s), L""); },
+                                 WallTexels(), g_loadedNav ? g_loadedNav->Eyes() : std::vector<src::F3>{}));
         if (const auto f = src::Companion(files, map.file, ".nmo")) try {
                 g_loadedNmo = src::LoadNmo(*f);
             } catch (const std::exception&) {
                 g_loadNote = "The .nmo file of this map is damaged, so there are no objectives.";
             }
-        if (const auto f = src::Companion(files, map.file, ".nav")) try {
-                g_loadedNav = src::Nav::Load(*f);
-            } catch (const std::exception&) {}
         if (const auto f = src::Companion(files, map.file, "_zones.txt"); f && f->size() < 4000)
             g_loadedZones.assign(f->begin(), f->end());
         if (const auto f = src::Companion(files, map.file, "_english.txt")) try {
