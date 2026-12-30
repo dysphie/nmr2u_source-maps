@@ -476,8 +476,8 @@ inline std::optional<Model> LoadModel(const Files& fs, const std::string& name) 
                         if (Low(k.key) != "solid") continue;
                         const std::string who = Low(k.Get("name"));
                         const Bone* b = nullptr;
-                        for (auto& x : bones)
-                            if (x.name == who) b = &x;
+                        for (auto& one : bones)
+                            if (one.name == who) b = &one;
                         owner.push_back(b);
                     }
                 }
@@ -1922,8 +1922,8 @@ private:
                 F3 lo = org, hi = org;
                 for (size_t z = 0; z < p.batches.size(); ++z)
                     for (size_t q = z < had.size() ? had[z] : 0; q < p.batches[z].pos.size(); ++q) {
-                        const Vec3& at = p.batches[z].pos[q];
-                        const F3 u{float(at.x / S.scale), float(-at.y / S.scale), float(at.z / S.scale)};
+                        const Vec3& c = p.batches[z].pos[q];
+                        const F3 u{float(c.x / S.scale), float(-c.y / S.scale), float(c.z / S.scale)};
                         lo = {std::min(lo.x, u.x), std::min(lo.y, u.y), std::min(lo.z, u.z)};
                         hi = {std::max(hi.x, u.x), std::max(hi.y, u.y), std::max(hi.z, u.z)};
                     }

@@ -317,8 +317,6 @@ public:
         return i == byName_.end() ? "" : i->second;
     }
 
-    bool Empty() const { return inVpk_.empty(); }
-
 private:
     struct Entry {
         int vpk, archive;

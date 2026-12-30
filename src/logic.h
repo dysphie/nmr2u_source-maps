@@ -366,8 +366,6 @@ public:
         return std::pair{p.t, ToAngles(p).yaw};
     }
 
-    size_t Pending() const { return queue_.size(); }
-
     void Input(const std::string& target, const std::string& input, const std::string& param = "") {
         Deliver({target, Low(input), param, kPlayer, -1});
     }

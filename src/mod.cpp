@@ -1840,13 +1840,8 @@ static void Draw(Gdiplus::Graphics& g, int width) {
 }
 
 static DWORD WINAPI Hud(void*) {
-    HWND game = nullptr;
-    while (!(game = overlay::GameWindow())) Sleep(500);
-    RECT r{};
-    for (int i = 0; i < 100 && (!GetClientRect(game, &r) || r.bottom < 100); ++i) Sleep(200);
-    const int width = r.bottom > 0 ? std::clamp(int(1080. * r.right / r.bottom), 800, 4000) : 1920;
     overlay::Run(
-        game, L"UnchainedSourceMaps", width,
+        L"UnchainedSourceMaps",
         [] {
             std::lock_guard l(g_textLock);
             return !g_title.empty() || !g_line.empty() || !g_prompt.empty();
@@ -1855,7 +1850,7 @@ static DWORD WINAPI Hud(void*) {
             std::lock_guard l(g_textLock);
             return std::exchange(g_textDirty, false);
         },
-        [width](Gdiplus::Graphics& g) { Draw(g, width); });
+        Draw);
     return 0;
 }
 
