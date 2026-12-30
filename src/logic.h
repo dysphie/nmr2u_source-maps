@@ -111,9 +111,10 @@ public:
     std::function<float(F3, F3)> way = [](F3, F3) { return 1.f; };                         // how much of it is free, 0 to 1
     std::function<bool(int)> busy = [](int) { return false; };  // player, about to pick up something of the game
     std::function<bool(F3)> seen = [](F3) { return false; };
+    std::function<bool(F3)> walk = [](F3) { return true; };  // whether zombies may stand there
     bool npcs = false;   // whether Act::Npc does anything
     bool items = false;  // whether Act::Loot does
-    int mostNpcs = 40;
+    int mostNpcs = 120;
     std::map<std::string, std::string> words;  // lower-case keys
     std::deque<Entity> ents;                   // the scene's, then copies that templates made
     std::deque<State> st;
@@ -144,6 +145,8 @@ public:
         byName_.clear();
         byClass_.clear();
         queue_.clear();
+        owed_.clear();
+        hatch_ = 0;
         early_.clear();
         fired_.clear();
         route_.clear();
@@ -221,6 +224,7 @@ public:
         for (size_t i = 0; i < st.size(); ++i)
             if (st[i].alive && st[i].kind != None) Think(int(i), dt);
         for (int k : loose_) st[k].fresh = st[k].falling;
+        Populate();
         Settle();
         for (size_t k = 0; k < bodies.size(); ++k) Hands(int(k), dt);
         Boxes();
@@ -413,7 +417,7 @@ public:
         std::vector<int> areas;
         for (size_t k = 0; k < st.size(); ++k)
             if (st[k].kind == Area && st[k].on && st[k].alive) areas.push_back(int(k));
-        return !areas.empty() && Spot(areas[Random(int(areas.size()))], at, 400);
+        return !areas.empty() && Spot(areas[Random(int(areas.size()))], at);
     }
 
     std::set<int> Copied() const {
@@ -634,7 +638,7 @@ private:
         s.dirty = true;
         const int f = s.flags;
         s.on = !(e.Num("startdisabled") != 0 ||
-                 ((s.kind == Hold || s.kind == Area || c == "info_player_nmrih") && (f & 1)));
+                 ((s.kind == Hold || s.kind == Area || c == "info_player_nmrih" || c == "func_no_zombie_spawn") && (f & 1)));
         if (c == "func_brush") {
             const float solid = e.Num("solidity");
             if (!s.on) s.shown = false;
@@ -805,7 +809,7 @@ private:
         else if (c == "env_explosion" || c == "point_template")
             return;
         else if (s.kind == Maker)
-            st[i].next = now + std::max(0.1f, ents[i].Num("spawnfrequency", 5)) * (early ? 0.2f : 1.f);
+            st[i].next = now + 0.1;
         else if (s.kind == Waves)
             st[i].next = now + 15;
     }
@@ -2483,23 +2487,34 @@ private:
         if (!s.count && s.full) Fire(m, "onallspawneddead", m);
     }
 
-    void Hatch(int i, bool told) {  // npc_*_maker
+    void Hatch(int i, bool wide) {  // npc_*_maker
         State& s = st[i];
         const Entity& e = ents[i];
         const float most = e.Num("maxnpccount", 1), live = e.Num("maxlivechildren", 5);
-        const bool endless = s.flags & 64;
+        const bool endless = s.flags & 32;
         if ((live > 0 && s.count >= live) || (!endless && s.wave >= most)) return;
         const Pose w = Where(i);
+        if ((s.flags & 128) && seen(w.t + F3{0, 0, 50})) return;
         Pose at = w;
-        if (const auto d = Low(e.Get("destinationgroup")); !d.empty()) {
+        if (const float r = e.Num("radius");
+            r > 0 && (wide || (s.flags & 256) || e.cls == "npc_zombie_template_maker")) {
+            bool ok = false;
+            for (int k = 0; k < 10 && !ok; ++k) {
+                const float a = Random(0, 6.2832f), far1 = Random(0, r);
+                const F3 up = w.t + F3{0, 0, 36}, p = up + F3{std::cos(a) * far1, std::sin(a) * far1, 0};
+                const float down = way(up, p) >= 1 ? floor(p, 200) : -1;
+                if (ok = down >= 0 && !Crowded(p - F3{0, 0, down}, 25); ok) at.t = p - F3{0, 0, down};
+            }
+            if (!ok) return;
+        } else if (const auto d = Low(e.Get("destinationgroup")); !d.empty()) {
             std::vector<int> spots;
             for (auto [a, b] = byClass_.equal_range("info_npc_spawn_destination"); a != b; ++a)
                 if (st[a->second].alive && Low(ents[a->second].Get("parentname")).empty() &&
                     (Match(d, ents[a->second].name) || d == Low(ents[a->second].Get("groupname"))))
                     spots.push_back(a->second);
             if (!spots.empty()) at = Where(spots[Random(int(spots.size()))]);
-        } else if (const float r = e.Num("radius"); r > 0 && e.cls.find("template") != std::string::npos)
-            at.t = at.t + F3{Random(-r, r) * 0.5f, Random(-r, r) * 0.5f, 0};
+        } else if (Crowded(w.t, 25))
+            return;
         int made = -1;
         const auto t = Low(e.Get("templatename"));
         const int orig = t.empty() ? -1 : First1(t);
@@ -2527,7 +2542,6 @@ private:
             s.full = true;
             Fire(i, "onallspawned", i);
         }
-        (void)told;
     }
 
     int First1(const std::string& t) const {  // hidden ones too
@@ -2541,44 +2555,66 @@ private:
             return std::max(0.f, ents[area].Num(k, 1) < 0 ? 1 : ents[area].Num(k, 1));
         };
         const auto yet = [&](const char* k) { return boss < 0 || st[boss].wave >= ents[boss].Num(k); };
-        if (yet("first_child_wave") && Random(0, 1) < 0.03f * times("child_chance")) return "npc_nmrih_kidzombie";
-        return yet("first_runner_wave") && Random(0, 1) < 0.08f * times("runner_chance") ? "npc_nmrih_runnerzombie"
-                                                                                         : "npc_nmrih_shamblerzombie";
+        if ((boss < 0 && st[area].ran) || !yet("first_runner_wave") || Random(0, 1) >= 0.075f * times("runner_chance"))
+            return "npc_nmrih_shamblerzombie";
+        return yet("first_child_wave") && Random(0, 1) < 0.5f * times("child_chance") ? "npc_nmrih_kidzombie"
+                                                                                      : "npc_nmrih_runnerzombie";
     }
 
-    // a free spot on the ground of a zone, away from everybody
-    bool Spot(int area, F3& at, float away) {
+    bool Crowded(F3 at, float far1) const {
+        for (int k : loose_)
+            if (st[k].kind == Npc && st[k].alive && Len(st[k].grip.t - at) < far1) return true;
+        for (auto& b : bodies)
+            if (b.p.alive && Len(b.p.feet - at) < far1) return true;
+        return false;
+    }
+
+    // the floor below a random point of a zone, not close to anybody and out of their sight
+    bool Spot(int area, F3& at, bool blind = false) {
         if (ents[area].part < 0) return false;
+        blind = blind || ents[area].Num("ignore_visibility") || st[area].empty;
         F3 lo, hi;
         Bounds(area, lo, hi);
-        for (int k = 0; k < 6; ++k) {
-            F3 p{Random(lo.x + 16, hi.x - 16), Random(lo.y + 16, hi.y - 16), hi.z - 4};
-            const float down = floor(p, hi.z - lo.z + 80);
+        for (int k = 0; k < 4; ++k) {
+            F3 p{Random(lo.x, hi.x), Random(lo.y, hi.y), Random(lo.z, hi.z)};
+            const float down = floor(p, 2048);
             if (down < 0) continue;
             p.z -= down;
-            bool ok = Inside(area, p - F3{2, 2, 2}, p + F3{2, 2, 40});
-            for (auto& b : bodies)
-                if (b.p.alive && Len(b.p.feet - p) < away) ok = false;
-            if (!ok || (away > 0 && !ents[area].Num("ignore_visibility") && !st[area].empty && seen(p + F3{0, 0, 50})))
-                continue;
+            if (way(p + F3{0, 0, 2}, p + F3{0, 0, 72}) < 1 || Crowded(p, 25) || Barred(p) || !walk(p)) continue;
+            if (now >= 6) {
+                float near1 = 1e9f;
+                for (auto& b : bodies)
+                    if (b.p.alive) near1 = std::min(near1, std::hypot(b.p.feet.x - p.x, b.p.feet.y - p.y));
+                if (near1 <= 550 || (near1 >= 2000 && !waves_) || (!blind && seen(p + F3{0, 0, 50}))) continue;
+            }
             at = p;
             return true;
         }
         return false;
     }
 
-    // func_zombie_spawn fills up while somebody comes near, like the game does it
+    bool Barred(F3 p) const {
+        for (auto [a, b] = byClass_.equal_range("func_no_zombie_spawn"); a != b; ++a) {
+            const int i = a->second;
+            if (!st[i].alive || !st[i].on || ents[i].part < 0) continue;
+            F3 lo, hi;
+            Bounds(i, lo, hi);
+            if (p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y && p.z >= lo.z && p.z <= hi.z) return true;
+        }
+        return false;
+    }
+
+    // how many a func_zombie_spawn should hold: a tenth from 1500 units away, all of them from 500
     void Fill(int i) {
         State& s = st[i];
-        if (!npcs || !s.on || waves_ || now < s.next) return;
-        s.next = now + Random(0.4f, 0.7f);
+        if (!npcs || waves_ || now < s.next || ents[i].part < 0) return;
+        s.next = now + 1;
         F3 lo, hi;
-        if (ents[i].part < 0) return;
         Bounds(i, lo, hi);
         const Entity& e = ents[i];
-        if (!s.wave) {
-            const float own = s.value > 0 ? s.value : e.Num("spawn_density", 1);
-            s.wave = int(std::clamp((hi.y - lo.y) * (hi.x - lo.x) * 0.000041500665f, 1.f, 30.f) * own);
+        if (!s.full) {
+            s.full = true;
+            s.wave = int(std::clamp((hi.y - lo.y) * (hi.x - lo.x) * 0.000041500665f, 1.f, 30.f) * e.Num("spawn_density", 1));
             if (s.wave <= 1) s.wave = 1 + Random(2);
         }
         float near1 = 1e9f;
@@ -2588,36 +2624,80 @@ private:
                          c{std::clamp(q.x, lo.x, hi.x), std::clamp(q.y, lo.y, hi.y), std::clamp(q.z, lo.z, hi.z)};
                 near1 = std::min(near1, Len(q - c));
             }
-        if (near1 > 1000) {
-            if (near1 > 2500 && s.count > 0)  // too far: make room elsewhere
-                for (size_t k = 0; k < st.size(); ++k)
-                    if (st[k].alive && st[k].kind == Npc && st[k].maker == i) {
-                        bool far1 = true;
-                        for (auto& b : bodies) far1 &= Len(b.p.feet - st[k].grip.t) > 2000;
-                        if (far1) {
-                            Remove(int(k));
-                            --s.dead;
-                            break;
-                        }
-                    }
-            return;
-        }
+        const float share = 0.1f + 0.9f * (1000 - std::clamp(near1, 500.f, 1000.f)) / 500;
+        if (near1 < 1500) s.goal = float(int(s.wave * share));
         const bool big = s.wave >= 15 || e.Num("ignore_room_size");
-        const float regen = e.Num("spawn_regen_target", -1) >= 0 ? e.Num("spawn_regen_target", -1) : big ? 0.6f : 0.f;
-        if (regen > 0 && s.dead > 0 && now > s.calm) {
-            s.calm = now + 120 / std::max(1.f, regen * s.wave);
-            if (s.count < regen * s.wave) --s.dead;
+        if (near1 <= 160) {
+            if (!s.ran)
+                s.ran = true, s.since = now;
+            else if (!big && s.on && now > s.since + 2.5 && now > 9) {  // small rooms stop once somebody is in
+                s.wave -= std::max(0, int(s.goal) - s.count - s.dead);
+                s.goal = float(int(s.wave * share));
+            }
         }
-        const float share = 0.1f + 0.9f * (500 - (std::clamp(near1, 500.f, 1000.f) - 500)) / 500;
-        if (s.count + s.dead >= int(std::ceil(s.wave * share))) return;
-        F3 at;
-        if (Spot(i, at, near1 <= 0 ? 350.f : 200.f) && Zombie(at, Random(-180, 180), Breed(i), i) >= 0) ++s.count;
+        if (now >= s.calm) {
+            s.calm = now + 15;
+            const float own = e.Num("spawn_regen_target", -1), regen = own >= 0 ? own : big ? 0.6f : 0.f;
+            if (regen > 0 && s.dead > int(s.wave - s.wave * regen))
+                s.dead -= std::min(s.dead, std::max(1, int(s.wave * 0.135f)));
+        }
+        if (near1 > 2500 && s.count > 0) {  // too far: make room elsewhere
+            s.goal = 0;
+            for (size_t k = 0; k < st.size(); ++k)
+                if (st[k].alive && st[k].kind == Npc && st[k].maker == i) {
+                    bool far1 = true;
+                    for (auto& b : bodies) far1 &= Len(b.p.feet - st[k].grip.t) > 2000;
+                    if (!far1) continue;
+                    Remove(int(k));
+                    --s.dead;
+                }
+        }
     }
 
-    void Swarm(int i, int n, int maker) {
-        F3 at;
-        for (int k = 0; k < n; ++k)
-            if (Spot(i, at, 0) && Zombie(at, Random(-180, 180), Breed(i), maker) >= 0) ++st[maker].count;
+    // the zones take turns, two zombies at a time
+    void Populate() {
+        if (!npcs || now < hatch_) return;
+        std::vector<int> areas;
+        for (size_t k = 0; k < st.size(); ++k)
+            if (st[k].kind == Area && st[k].on && st[k].alive) areas.push_back(int(k));
+        int most = 85;
+        bool on = !waves_, held = false;
+        for (auto [a, b] = byClass_.equal_range("overlord_zombie_helper"); a != b; ++a) {
+            if (const int own = int(ents[a->second].Num("max_zombie_count")); own > 0) most = std::min(most, own);
+            on = on && !(st[a->second].flags & 1);
+            held = held || !st[a->second].on;
+        }
+        int here = 0;
+        for (int k : loose_) here += st[k].kind == Npc && st[k].alive && st[k].orig == -1;
+        int room = std::min(most - here, mostNpcs - Alive3()), made = 0;
+        const auto put = [&](int area, int maker, bool blind) {
+            F3 at;
+            if (made >= 2 || room <= 0 || !Spot(area, at, blind)) return false;
+            if (Zombie(at, Random(-180, 180), Breed(area), maker) < 0) return false;
+            ++made;
+            --room;
+            return true;
+        };
+        if (areas.empty() || held) return;
+        for (size_t k = 0; k < owed_.size() && k < 8; ++k) {
+            Owed o = owed_.front();
+            owed_.pop_front();
+            const int area = o.area >= 0 ? o.area : areas[Random(int(areas.size()))];
+            for (int n = 0; n < 2 && o.left > 0; ++n) o.left -= put(area, -1, o.blind);
+            if (o.left > 0 && (o.area < 0 || st[area].on)) owed_.push_back(o);
+        }
+        const int from = Random(int(areas.size()));
+        for (size_t n = 0; on && n < areas.size() && made < 2; ++n) {
+            const int k = areas[(from + n) % areas.size()];
+            for (int need = std::min(2, int(st[k].goal) - st[k].count - st[k].dead); need > 0; --need)
+                st[k].count += put(k, k, false);
+        }
+        hatch_ = now + (made ? 0.07 : 0.27);
+    }
+
+    void Swarm(int area, int n, bool blind = false) {
+        if (n > 0) owed_.push_back({area, n, blind});
+        if (owed_.size() > 64) owed_.pop_front();
     }
 
     // overlord_wave_controller: the survival maps
@@ -2640,7 +2720,7 @@ private:
             for (int k = 0; k < 3 && s.held > 0 && s.count < cap; ++k) {
                 const int a = areas[Random(int(areas.size()))];
                 F3 at;
-                if (!Spot(a, at, 250) || Zombie(at, Random(-180, 180), Breed(a, i), i) < 0) break;
+                if (!Spot(a, at) || Zombie(at, Random(-180, 180), Breed(a, i), i) < 0) break;
                 ++s.count;
                 --s.held;
             }
@@ -3119,10 +3199,10 @@ private:
                 }
                 return;
             case Maker:
-                if (in == "spawn")
-                    Hatch(i, true);
+                if (in == "spawn" || in == "spawnnpcinradius" || in == "spawnnpcinline")
+                    Hatch(i, in.ends_with("radius"));
                 else if (in == "spawnmultiple")
-                    for (int k = 0; k < std::clamp(int(v), 1, 20); ++k) Hatch(i, true);
+                    for (int k = 0; k < std::clamp(int(v), 1, 20); ++k) Hatch(i, false);
                 else if (in == "enable" || in == "disable" || in == "toggle") {
                     s.on = in == "toggle" ? !s.on : in == "enable";
                     s.next = now;
@@ -3144,10 +3224,10 @@ private:
                 else if (in == "inputdisable" || in == "disable")
                     s.on = false;
                 else if (in == "inputinstantspawn")
-                    Swarm(i, number && v > 0 ? std::min(30, int(v)) : std::max(1, s.wave), i);
+                    Swarm(i, number ? int(v) : 0);
                 else if (in == "inputsetspawndensity") {
-                    s.value = v;
-                    s.wave = 0;
+                    SetKey(i, "spawn_density", param);
+                    s.full = false;
                 } else if (in == "inputsetspawnregentarget" || in == "inputsetregentarget")
                     SetKey(i, "spawn_regen_target", param);
                 else if (in == "inputsetignorevisibility")
@@ -3329,7 +3409,7 @@ private:
         else if (c == "nmrih_game_state")
             Rules(in, param, i, who);
         else if (c == "overlord_zombie_helper") {
-            if (in.starts_with("inputspawn")) Swarm(i, 1, i);
+            if (in.starts_with("inputspawn")) Swarm(-1, std::atoi(param.c_str()), in == "inputspawnignorevisibility");
             if (in == "enablespawning" || in == "disablespawning") s.on = in[0] == 'e';
         } else if (c == "game_zone_player" && in == "countplayersinzone") {
             int yes = 0, no = 0;
@@ -3511,6 +3591,12 @@ private:
     double restartAt_ = 0, leaveAt_ = 0;
     int shownLeft_ = -1, blasts_ = 0;
     bool waves_ = false;
+    struct Owed {
+        int area, left;
+        bool blind;
+    };
+    std::deque<Owed> owed_;
+    double hatch_ = 0;
     std::vector<int> loose_;
     mutable int filters_ = 0;
 };

@@ -10,6 +10,7 @@ public:
         F3 lo, hi;             // north west and south east corner
         float ne = 0, sw = 0;  // height of the other two
         std::vector<int> to;
+        bool barred = false;  // no zombie spawns
 
         F3 mid() const { return {(lo.x + hi.x) / 2, (lo.y + hi.y) / 2, (lo.z + hi.z + ne + sw) / 4}; }
 
@@ -63,7 +64,7 @@ public:
         for (uint32_t a = 0; a < count; ++a) {
             Area r;
             byId[u32()] = int(a);
-            v >= 13 ? u32() : u16();
+            r.barred = (v >= 13 ? u32() : u16()) & 2;
             for (float* p : {&r.lo.x, &r.lo.y, &r.lo.z, &r.hi.x, &r.hi.y, &r.hi.z, &r.ne, &r.sw})
                 if (*p = f(); !(std::abs(*p) < 1e5f)) throw std::runtime_error("damaged nav");
             to.emplace_back();
@@ -104,6 +105,15 @@ public:
             if (d < dist) dist = d, best = i;
         }
         return best;
+    }
+
+    bool Spawnable(F3 p) const {
+        for (int i : Cell(p)) {
+            const Area& a = areas[i];
+            if (p.x < a.lo.x || p.x > a.hi.x || p.y < a.lo.y || p.y > a.hi.y || a.barred) continue;
+            if (const float z = p.z - a.Height(p.x, p.y); z > -20 && z < 120) return true;
+        }
+        return false;
     }
 
     // false: no way

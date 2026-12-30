@@ -183,7 +183,7 @@ static bool g_nobody;  // the second of these
 static bool g_useWas;
 static int g_shots;
 static double g_swingAt, g_volume = 0.6;
-static int g_zombies = 40;
+static int g_zombies = 120;
 static snd::Mixer g_mixer;
 
 static std::mutex g_textLock;  // for the overlay thread
@@ -1003,9 +1003,10 @@ static bool Begin() {
             Trace(ToWorld(a), ToWorld(b), t);
             return t;
         };
+        w.game->walk = [](F3 p) { return !g_world->nav || g_world->nav->Spawnable(p); };
         w.game->seen = [](F3 p) {
             for (auto& b : g_world->game->bodies)
-                if (b.p.alive && src::Len(b.p.eye - p) < 2500 && src::Dot(src::Norm(p - b.p.eye), b.p.look) > 0.3f &&
+                if (b.p.alive && src::Len(b.p.eye - p) < 2000 && src::Dot(src::Norm(p - b.p.eye), b.p.look) > 0.3f &&
                     Clear(b.p.eye, p))
                     return true;
             return false;
@@ -1904,7 +1905,7 @@ static void Settings() {
     g_playerLight = g_api->setting(g_self, "PlayerLight", 1);
     g_hud = g_api->setting(g_self, "ShowHud", 1) != 0;
     g_volume = g_api->setting(g_self, "Volume", 0.6);
-    g_zombies = std::clamp(int(g_api->setting(g_self, "Zombies", 40)), 0, 120);
+    g_zombies = std::clamp(int(g_api->setting(g_self, "Zombies", 120)), 0, 120);
     if (g_world)
         for (auto& [id, mid] : g_world->mids)
             if (mid) Light(mid, g_world->scene->materials[id]);
